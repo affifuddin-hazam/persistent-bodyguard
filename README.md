@@ -22,7 +22,8 @@
 ## Requirements
 
 - GTA VI (Xbox Series build 1.0.2.1) running on PC through **larp** (or another VIctory-based layer).
-- **ViceHook**, installed in the layer's `mods` folder.
+- **[ViceHook](https://github.com/0x000NULL/vicehook/releases/latest)**, installed in the layer's `mods` folder. For
+  larp, also put ViceHook's loader (`xinput1_4.dll` from `bin\larp` in the ViceHook release) next to `larp.exe`.
 
 ## Install
 
@@ -77,7 +78,7 @@ F6 is the default because larp uses F7, F9 and F10, ViceMenu F4, and Kerosene F4
 ## Credits
 
 - Bodyguard behaviour is partly based on **Kerosene** by ACDevkit and contributors (MIT License; see `NOTICE.txt`).
-- Runs on **ViceHook** (MIT License).
+- Runs on **[ViceHook](https://github.com/0x000NULL/vicehook)** (MIT License).
 - Lettering: **Barlow Condensed** (SIL Open Font License).
 - Menu sounds from Freesound, both CC0: "Click 01_Minimal UI Sounds" by cabled_mess and "sfx_rpg_ui_confirm" by
   MATUSTRM.
