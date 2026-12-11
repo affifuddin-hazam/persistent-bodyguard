@@ -27,7 +27,7 @@
 
 ## Install
 
-1. Download `PersistentBodyguard-v1.0.0.zip` from [Releases](../../releases).
+1. Download `PersistentBodyguard-v1.0.1.zip` from [Releases](../../releases).
 2. Copy what's in its `mods` folder (`PersistentBodyguards.asi` and the `PersistentBodyguards` folder) into your
    layer's `mods` folder, next to `ViceHook.dll`.
 3. Start the game. A small banner shows top left when the mod has loaded.
@@ -59,7 +59,8 @@ Edit `PersistentBodyguards\PersistentBodyguards.ini` (written the first time the
 F1 to F12, or ENTER BKSP SPACE TAB ESC UP DOWN LEFT RIGHT INS DEL HOME END PGUP PGDN NUM0 to NUM9. The key caps on
 screen follow what you set. If two actions share a key, both go back to their defaults.
 
-F6 is the default because larp uses F7, F9 and F10, ViceMenu F4, and Kerosene F4, F5, F8, F11 and F12.
+F6 is the default because larp uses F7, F9 and F10, ViceMenu F4, and Kerosene F4, F5, F8, F11 and F12. Menyoo also uses
+F6, so with Menyoo set `menu = F3`.
 
 ## Files
 
