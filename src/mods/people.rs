@@ -350,7 +350,7 @@ pub(super) struct Guards {
     /// People told off at a post, and when; the next look for intruders.
     warned: Vec<(Guid, Instant)>,
     next_watch: Option<Instant>,
-    /// Your bodyguards as saved (`GhostMenu\bodyguards.txt`): made again after a restart, taken back after a reload.
+    /// Your bodyguards as saved (`PersistentBodyguards\bodyguards.txt`): made again after a restart, taken back after a reload.
     roster: Option<Vec<Member>>,
     next_roster: Option<Instant>,
     first_tick: Option<Instant>,
