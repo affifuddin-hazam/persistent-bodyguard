@@ -16,7 +16,7 @@
   are taken back instead of being spawned twice.
 - **Orders by aiming.** Lock on to one of your guards and its orders appear above the game's own GREET and TAUNT:
   Stay, Follow, Holster or Arm, and Back to post.
-- **One small menu** (F6), and every key can be changed.
+- **One small menu** (F3), and every key can be changed.
 
 
 ## Requirements
@@ -27,7 +27,7 @@
 
 ## Install
 
-1. Download `PersistentBodyguard-v1.0.1.zip` from [Releases](../../releases).
+1. Download `PersistentBodyguard-v1.0.2.zip` from [Releases](../../releases).
 2. Copy what's in its `mods` folder (`PersistentBodyguards.asi` and the `PersistentBodyguards` folder) into your
    layer's `mods` folder, next to `ViceHook.dll`.
 3. Start the game. A small banner shows top left when the mod has loaded.
@@ -36,7 +36,7 @@
 
 | Key | What it does |
 |---|---|
-| **F6** | Open / close the menu |
+| **F3** | Open / close the menu |
 | **Up / Down** | Move in the menu |
 | **Left / Right** | Change the bodyguard model |
 | **Enter** | Choose |
@@ -59,8 +59,8 @@ Edit `PersistentBodyguards\PersistentBodyguards.ini` (written the first time the
 F1 to F12, or ENTER BKSP SPACE TAB ESC UP DOWN LEFT RIGHT INS DEL HOME END PGUP PGDN NUM0 to NUM9. The key caps on
 screen follow what you set. If two actions share a key, both go back to their defaults.
 
-F6 is the default because larp uses F7, F9 and F10, ViceMenu F4, and Kerosene F4, F5, F8, F11 and F12. Menyoo also uses
-F6, so with Menyoo set `menu = F3`.
+F3 is the default because larp uses F7, F9 and F10, ViceMenu F4, Kerosene F4, F5, F8, F11 and F12, and Menyoo F6
+and F7. Updating from v1.0.1 or older: your ini keeps F6; set `menu = F3` there to match.
 
 ## Files
 
@@ -84,6 +84,20 @@ F6, so with Menyoo set `menu = F3`.
 - Menu sounds from Freesound, both CC0: "Click 01_Minimal UI Sounds" by cabled_mess and "sfx_rpg_ui_confirm" by
   MATUSTRM.
 
+## Build from source
+
+Needs Rust (the version in `rust-toolchain.toml` is installed by rustup on first build) and Visual Studio 2022's
+C++ build tools.
+
+1. Open an "x64 Native Tools Command Prompt for VS 2022" in this folder (or set `VCVARS` to your `vcvars64.bat`).
+2. Run `build.cmd`. It writes `target\release\PersistentBodyguards.asi`.
+3. Copy it, and the `data\PersistentBodyguards` folder, into your layer's `mods` folder next to `ViceHook.dll`.
+
+`cargo test --release` runs the unit tests (no game needed).
+
 ## License
 
-Free to use. Do not re-upload, sell or bundle this mod without permission. © Apiz Pudin.
+Copyright (c) 2026 Apiz Pudin. Persistent Bodyguard is free software under the
+[GNU General Public License v3.0](LICENSE): you can use, change and share it, and anything you share that is built
+from it must stay under the GPL with its source and this credit. Parts adapted from Kerosene and gta6master keep their
+MIT licenses (see `NOTICE.txt`).
