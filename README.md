@@ -23,6 +23,15 @@
 - **One small menu** (F3), and every key can be changed.
 
 
+## Screenshots
+
+<p align="center">
+  <img src="art/shot-orders.jpg" width="720" alt="Orders in the game's own menu: STAY and HOLSTER on a guard"><br>
+  <img src="art/shot-partners.jpg" width="720" alt="A guard covering Lucia and Jason"><br>
+  <img src="art/shot-guard.jpg" width="400" alt="A bodyguard with a rifle">
+  <img src="art/shot-mark-takedown.png" width="200" alt="MARK and TAKEDOWN above the game's own lines">
+</p>
+
 ## Requirements
 
 - GTA VI (Xbox Series build 1.0.2.1) running on PC through **larp** (or another VIctory-based layer).
