@@ -89,6 +89,10 @@ extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut core::ffi::c_vo
             tracing::info!(dir = %plugin_dir().display(), hook = format_args!("{:#08x}", (hook.version)()), "persistent bodyguards: loaded");
             (hook.keyboard_register)(on_key);
             (hook.script_register)(module, script_main);
+            // Before a reload (Insert) unloads us: the game's aim-menu rows get their own words back.
+            if let Some(register) = hook.unload_register {
+                register(module, on_unload);
+            }
             REGISTERED.store(true, Ordering::Relaxed);
         }
         DLL_PROCESS_DETACH => {
@@ -139,6 +143,11 @@ fn pad_axes(hook: &vh::Hook) -> [f32; 3] {
     [stick(p.thumb_lx), stick(p.thumb_ly), (f32::from(p.right_trigger) - f32::from(p.left_trigger)) / 255.0]
 }
 
+/// ViceHook's unload handler (a reload): puts the game back as we found it.
+extern "C" fn on_unload() {
+    let _ = std::panic::catch_unwind(mods::on_unload);
+}
+
 extern "C" fn script_main() {
     let Some(hook) = vh::get() else { return };
     let base = (hook.game_base)() as usize;
@@ -154,13 +163,15 @@ extern "C" fn script_main() {
                 mods::tick_standalone();
             }
             if let Some((staying, armed, away)) = mods::prompt() {
-                draw::guard_prompts(hook, &mut art, staying, armed, away);
+                draw::guard_prompts(hook, &mut art, staying, armed, away, mods::renamed());
+            } else if mods::takedown_prompt() || mods::mark_prompt().is_some() {
+                draw::takedown_prompt(hook, &mut art, mods::takedown_prompt(), mods::mark_prompt(), mods::extra_rows());
             }
             let menu = mods::menu_box();
             if let Some((at, who)) = menu {
                 // The menu's keys are its own while it is open.
                 (hook.block_input)(vh::BLOCK_KEYBOARD | vh::BLOCK_PAD_NAV);
-                draw::menu_box(hook, &mut art, at, who);
+                draw::menu_box(hook, &mut art, at, who, mods::menu_options());
             } else {
                 draw::banner(hook, &mut art, mods::shown_since());
             }

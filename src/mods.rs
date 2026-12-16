@@ -9,6 +9,10 @@ use std::time::Instant;
 
 use crate::menu;
 
+mod animals;
+mod labels;
+mod prompts;
+mod speech;
 pub(crate) mod natives;
 mod people;
 
@@ -67,9 +71,19 @@ pub unsafe fn start(base: usize) -> bool {
     }
     // SAFETY: the caller's image, large enough for every offset here.
     let bad = unsafe { natives::find(base) };
+    // The interaction probe's natives are optional: without them the probe does nothing.
+    let (optional, bad): (Vec<_>, Vec<_>) = bad.into_iter().partition(|n| OPTIONAL.contains(n));
+    if !optional.is_empty() {
+        tracing::warn!(?optional, "persistent bodyguards: optional natives not found");
+    }
     if !bad.is_empty() {
         return refuse(format!("{} of {} natives are not where they should be: {bad:?}", bad.len(), natives::ALL.len()));
     }
+    // The game's aim-menu rows with our words (off, and the overlay's rows instead, if the game's functions aren't found).
+    // SAFETY: the caller's image.
+    unsafe { labels::find(base) };
+    // SAFETY: as above.
+    unsafe { prompts::find(base) };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Mods::default());
     tracing::info!(base = format_args!("{base:#x}"), natives = natives::ALL.len(), "persistent bodyguards: ready");
     true
@@ -80,6 +94,81 @@ static PROMPT: Mutex<Option<(bool, bool, bool)>> = Mutex::new(None);
 
 pub fn prompt() -> Option<(bool, bool, bool)> {
     *PROMPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The game's aim-menu rows read our orders now: (GREET is Stay/Follow, TAUNT is Holster/Arm).
+static RENAMED: Mutex<(bool, bool)> = Mutex::new((false, false));
+
+pub fn renamed() -> (bool, bool) {
+    *RENAMED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Natives the mod starts without (the interaction probe's).
+const OPTIONAL: [&str; 29] = [
+    "GET_ENTITY_POPULATION_TYPE",
+    "GET_LINKED_INTERACTION_HASH_OF_ENTITY",
+    "GET_PLAYER_GROUP_OPTION_FROM_INDEX",
+    "GET_PED_INTERACTION_PERSONALITY",
+    "REGISTER_INTERACTION_GROUP",
+    "ADD_INTERACTION_OPTION",
+    "INCLUDE_INTERACTION_GROUP",
+    "UNREGISTER_INTERACTION_GROUP",
+    "IS_INTERACTION_GROUP_VALID",
+    "REGISTER_STANDALONE_INTERACTION",
+    "UNREGISTER_STANDALONE_INTERACTION",
+    "GRANT_INTERACTION",
+    "GET_HAS_INTERACTION_BEEN_COMPLETED",
+    "TASK_VEHICLE_DRIVE_TO_COORD",
+    "IS_ENTITY_LAST_DAMAGED_BY_ENTITY",
+    "GET_CLOSEST_VEHICLE",
+    "GET_PED_IN_VEHICLE_SEAT",
+    "TASK_VEHICLE_ESCORT",
+    "SET_ENTITY_CAN_BE_DAMAGED",
+    "SET_ENTITY_PROOFS",
+    "GET_ENTITY_CAN_BE_DAMAGED",
+    "GET_PLAYING_SPEECH_CONTEXT",
+    "GET_LAST_PLAYED_SPEECH_FOR_PED",
+    "GET_ENTITY_INTERACTION_ENABLED",
+    "GET_ENTITY_INTERACTION_ACTIVE",
+    "SET_ENTITY_INTERACTION_ENABLED",
+    "BLOCK_ENTITY_INTERACTION",
+    "PREVENT_ENTITY_INTERACTION",
+    "SHOULD_PED_DEFER_INTERACTION",
+];
+
+/// The labels the game's aim menu shows on a guard, by row, and the words they read: GREET / TAUNT, and DEFUSE / WARN
+/// once the guard holds a weapon (2026-12-16 in game). Each name that exists and reads one of its row's words is
+/// renamed while you aim at a guard (INTERACT_TAUNT and INTERACT_INSULT both read "Taunt"; the menu uses the second).
+const FIRST_ROW: ([&str; 2], [&str; 2]) = (["INTERACT_GREET", "INTERACT_DEFUSE"], ["greet", "defuse"]);
+const SECOND_ROW: ([&str; 6], [&str; 2]) = (
+    ["INTERACT_TAUNT", "INTERACT_INSULT", "INTERACT_WARN", "INTERACT_WARNING", "INTERACT_WARN_OFF", "INTERACT_WARN_AWAY"],
+    ["taunt", "warn"],
+);
+/// The game's lock-on option controls (VISE's ui_kit_game list): logged when pressed on a guard, to learn which row is
+/// which before they give orders.
+const LOCKON_OPTIONS: [u32; 3] = [0xF63A_17F9, 0x26A1_8F47, 0x09A9_2B8B];
+
+/// TAKEDOWN's prompt shows (aiming at someone, a bodyguard following you).
+static TAKEDOWN: Mutex<bool> = Mutex::new(false);
+
+pub fn takedown_prompt() -> bool {
+    *TAKEDOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// MARK's prompt shows (aiming at someone): whether they are marked already (the row reads UNMARK then).
+static MARK: Mutex<Option<bool>> = Mutex::new(None);
+
+pub fn mark_prompt() -> Option<bool> {
+    *MARK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Rows the game's aim menu has on the aimed one beyond a person's two (GREET / TAUNT): one on an animal (a dog's
+/// PRAISE / SCOLD / STUDY); a game script's own lines (a bartender's ORDER / TIP, counted by the spy) less one (they
+/// show GREET only). Ours sit above them.
+static EXTRA_ROWS: Mutex<u32> = Mutex::new(0);
+
+pub fn extra_rows() -> u32 {
+    *EXTRA_ROWS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 
@@ -104,6 +193,38 @@ static MENU: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 pub fn menu_box() -> Option<(usize, usize)> {
     *MENU.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// The menu's Weapon row (index in people::weapon_choices) and Godmode row (on).
+static MENU_OPTIONS: Mutex<(usize, bool, bool)> = Mutex::new((0, false, false));
+
+/// (Weapon row's choice, godmode, friendly fire).
+pub fn menu_options() -> (usize, bool, bool) {
+    *MENU_OPTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Before a reload unloads us (ViceHook's unload handler): the game's aim-menu rows get their own words back.
+pub fn on_unload() {
+    labels::clear_all();
+    if let Some(id) = MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let () = native!(natives::UNREGISTER_INTERACTION_GROUP, id);
+    }
+}
+
+/// Put there by the game for a job, not a street person: population type 5 or more (2026-12-17: a dive bar's bartender
+/// read 5, a street person 4; 6 and 7 are permanent and mission ones), or a mission entity. Their menu may hold a
+/// script's own lines (ORDER, TIP) that a group of ours would replace.
+fn script_made(p: Guid) -> bool {
+    let pop: u32 = if natives::has(natives::GET_ENTITY_POPULATION_TYPE) { native!(natives::GET_ENTITY_POPULATION_TYPE, p) } else { 0 };
+    pop >= 5 || native!(natives::IS_ENTITY_A_MISSION_ENTITY, p)
+}
+
+/// The MARK line's interaction id while there is one (taken back on a reload).
+static MARK_LINE_ID: Mutex<Option<i32>> = Mutex::new(None);
+
+/// The bartender's TIP group as the game's script makes it (2026-12-17 spy): its definition and two options.
+const GROUP_DEFINITION: u32 = 0x40D3_3625;
+const OPTION_FIRST: u32 = 0x6336_4687;
+const OPTION_WORDS: u32 = 0xC430_8FF9;
 
 /// The game's controls kept from it while the menu is open (ScriptHook VI's list for its own menu, names checked against
 /// the hash scripts pass for INPUT_MOVE_LR, plus jump, sprint and duck): under larp the menu's keys also reach the game
@@ -147,8 +268,9 @@ fn sound(name: &'static str) {
     }
 }
 
-/// How many rows the menu has (draw::MENU_ROWS: hire, who, post here, remove nearest post, dismiss all).
-const MENU_ROWS: usize = 5;
+/// How many rows the menu has (draw::MENU_ROWS: hire, who, weapon, godmode, friendly fire, post here, remove nearest
+/// post, dismiss all).
+const MENU_ROWS: usize = 8;
 
 /// One frame of Persistent Bodyguard.
 pub fn tick_standalone() {
@@ -230,8 +352,41 @@ struct Mods {
     hot_keys: [bool; 7],
     /// The bodyguard order keys were down last frame.
     guard_keys: [bool; 4],
+    /// The TAKEDOWN key was down last frame.
+    takedown_key: bool,
+    /// The MARK key was down last frame.
+    mark_key: bool,
     /// The model Hire takes next.
     guard_model: usize,
+    /// The Weapon row's choices (people::weapon_choices), and the one shown.
+    weapons: Vec<(&'static str, u32)>,
+    weapon_pick: usize,
+    /// The guard that reacts to events while you aim at it (its game rows usable).
+    unblocked: Option<Guid>,
+    /// The interaction probe: the last target looked at, and the slots an ordinary ped had on.
+    probed: Option<Guid>,
+    ordinary_slots: u16,
+    /// The last ordinary ped's relationship group, and the grey test's keys last frame.
+    ordinary_side: u32,
+    grey_keys: [bool; 3],
+    /// The aim menu rows' labels (first row, second row), once looked for.
+    row_labels: Option<(Vec<u32>, Vec<u32>)>,
+    /// The speech spy (which lines Jason says to Lucia).
+    speech: speech::Spy,
+    /// MARK as a line of the game's aim menu (2026-12-17 test): the person it is on and its interaction id.
+    mark_line: Option<(Guid, i32, i32)>,
+    mark_line_words: &'static str,
+    /// The MARK line's (group valid, option done, group done) as last logged.
+    mark_line_seen: (bool, bool, bool),
+    mark_line_first: i32,
+    mark_line_first_done: bool,
+    mark_line_tick: u32,
+    mark_line_c: bool,
+    /// The MARK line is in a game script's group (a bartender's), not one of ours.
+    mark_line_theirs: bool,
+    /// Our lines added to game scripts' groups: group -> (MARK option, TAKEDOWN option).
+    their_lines: std::collections::HashMap<i32, (i32, i32)>,
+    mark_line_first_was: bool,
     guards: people::Guards,
 }
 
@@ -239,6 +394,130 @@ impl Mods {
 
     /// Aiming at one of your bodyguards (right mouse, or the pad's left trigger): T stay, G follow, Y weapon, H back
     /// to its post.
+    /// MARK as a line of the game's own aim menu (2026-12-17 test v2): as the game's script gives a bartender TIP
+    /// (spy log): an interaction group on the person (definition 0x40D33625), its two options (0x63364687, then
+    /// 0xC4308FF9, the one given words), included. Taken back when you aim elsewhere. True on the frame it was pressed.
+    fn mark_line(&mut self, on: Option<Guid>, marked: bool) -> (bool, bool) {
+        if !natives::has(natives::REGISTER_INTERACTION_GROUP) || !natives::has(natives::ADD_INTERACTION_OPTION) {
+            return (false, false);
+        }
+        if let Some((who, group, _)) = self.mark_line
+            && Some(who) != on
+        {
+            // Our own group goes; a game script's (a bartender's) stays, our lines in it kept for next time.
+            if group != 0 && !self.mark_line_theirs {
+                let () = native!(natives::UNREGISTER_INTERACTION_GROUP, group);
+            }
+            self.mark_line = None;
+            self.mark_line_seen = (false, false, false);
+            *MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        // Someone a game script gave its own lines (a bartender's ORDER / TIP, 2026-12-17): a group of ours replaced
+        // theirs, and our two line types are theirs. Left alone: the overlay sits above their lines.
+        // Also anyone a script made (a mission entity): a bartender whose lines were made before a reload, unseen.
+        let on = on.filter(|p| speech::script_group(*p).is_none() && !script_made(*p));
+        if self.mark_line.is_some_and(|(who, _, _)| Some(who) != on) {
+            if let Some((_, group, _)) = self.mark_line
+                && group != 0
+            {
+                let () = native!(natives::UNREGISTER_INTERACTION_GROUP, group);
+            }
+            self.mark_line = None;
+            self.mark_line_seen = (false, false, false);
+            *MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        let Some(hit) = on else { return (false, false) };
+        let words = if marked { "UNMARK" } else { "MARK" };
+        match self.mark_line {
+            None => {
+                self.mark_line_theirs = false;
+                let zero = Vec3::default();
+                let group: i32 = native!(
+                    natives::REGISTER_INTERACTION_GROUP,
+                    GROUP_DEFINITION,
+                    zero,
+                    hit,
+                    zero,
+                    true,
+                    false,
+                    0i32,
+                    false,
+                    false
+                );
+                let (mut first, mut option, mut texted) = (0, 0, false);
+                if group != 0 {
+                    first = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_FIRST);
+                    option = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_WORDS);
+                    texted = option != 0 && prompts::set_text(option, "TAKEDOWN");
+                    // Test v3: which option type is enabled on anyone: the first gets MARK.
+                    if first != 0 {
+                        prompts::set_text(first, words);
+                    }
+                    let () = native!(natives::INCLUDE_INTERACTION_GROUP, group);
+                    *MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(group);
+                }
+                tracing::info!(group, first, option, texted, words, "mod menu: mark line: group made on the person aimed at");
+                self.mark_line = Some((hit, group, option));
+                self.mark_line_first = first;
+                self.mark_line_words = words;
+                (false, false)
+            }
+            Some((_, 0, _)) => (false, false),
+            Some((_, group, option)) => {
+                // Words given again every 15 frames (2026-12-17: a fresh person showed the option's own TIP, the
+                // words set once before the game drew the line lost).
+                self.mark_line_tick = self.mark_line_tick.wrapping_add(1);
+                if self.mark_line_words != words || self.mark_line_tick % 15 == 0 {
+                    if self.mark_line_first != 0 {
+                        prompts::set_text(self.mark_line_first, words);
+                    }
+                    if option != 0 {
+                        prompts::set_text(option, "TAKEDOWN");
+                    }
+                    self.mark_line_words = words;
+                }
+                let valid: bool = native!(natives::IS_INTERACTION_GROUP_VALID, group);
+                let done_option: bool = option != 0 && native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, option);
+                let first = self.mark_line_first;
+                let done_first: bool = first != 0 && native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, first);
+                if done_first != self.mark_line_first_done {
+                    tracing::info!(first, done_first, "mod menu: mark line: first option (MARK)");
+                    self.mark_line_first_done = done_first;
+                }
+                let done_group: bool = native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, group);
+                let seen = (valid, done_option, done_group);
+                if seen != self.mark_line_seen {
+                    tracing::info!(group, option, valid, done_option, done_group, "mod menu: mark line: state");
+                    self.mark_line_seen = seen;
+                }
+                // The TAKEDOWN line's press never reads as completed (2026-12-17): its key (C) read from Windows while
+                // the line is up, and the game's lock-on option controls logged to learn which is C.
+                // SAFETY: a plain key-state query.
+                let c_down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x43) } as u16 & 0x8000 != 0;
+                let c_pressed = c_down && !self.mark_line_c;
+                self.mark_line_c = c_down;
+                for (i, control) in LOCKON_OPTIONS.into_iter().enumerate() {
+                    let pressed: bool = native!(natives::IS_CONTROL_JUST_PRESSED, 0i32, control);
+                    if pressed {
+                        tracing::info!(i, control = format_args!("{control:#010x}"), "mod menu: mark line: lock-on control pressed");
+                    }
+                }
+                let mark_pressed = done_first && !self.mark_line_first_was;
+                self.mark_line_first_was = done_first;
+                let takedown_pressed = done_option || c_pressed;
+                if (mark_pressed || done_option) && !self.mark_line_theirs {
+                    // Made again next frame, ready for another press.
+                    let () = native!(natives::UNREGISTER_INTERACTION_GROUP, group);
+                    self.mark_line = None;
+                    self.mark_line_seen = (false, false, false);
+                    self.mark_line_first_was = false;
+                    *MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                (mark_pressed, takedown_pressed)
+            }
+        }
+    }
+
     fn guard_aim(&mut self, ped: Guid) {
         let mut words = None;
         // SAFETY: a plain key-state query.
@@ -269,8 +548,241 @@ impl Mods {
                 }
             }
         }
+        // TAKEDOWN (2026-12-16): someone else you aim at, a bodyguard following you: they take them down.
+        let takedown_down = key_down(usize::from(k.takedown));
+        let mark_down = key_down(usize::from(k.mark));
+        let mut takedown = false;
+        let mut mark = None;
+        if words.is_none()
+            && self.guards.any()
+            && let Some(hit) = target
+            && hit != ped
+            && self.guards.can_take_down(ped)
+            && native!(natives::IS_ENTITY_A_PED, hit)
+            && !people::down(hit)
+            && !people::is_partner(hit)
+        {
+            let player: bool = native!(natives::IS_PED_A_PLAYER, hit);
+            if !player {
+                takedown = true;
+                if takedown_down && !self.takedown_key {
+                    // On someone marked: all the marked (them too); else just them.
+                    if self.guards.is_marked(hit) {
+                        say(self.guards.take_down_marked(ped));
+                    } else {
+                        say(self.guards.take_down(hit, ped));
+                    }
+                }
+            }
+        }
+        // MARK (2026-12-16): aiming at someone (not a guard, not a player, not down), O marks or unmarks them.
+        if words.is_none()
+            && let Some(hit) = target
+            && hit != ped
+            && native!(natives::IS_ENTITY_A_PED, hit)
+            && !people::down(hit)
+            && !people::is_partner(hit)
+            && !native!(natives::IS_PED_A_PLAYER, hit)
+        {
+            mark = Some(self.guards.is_marked(hit));
+            // You holding a weapon: the game's menu turns to DEFUSE / WARN and greys our lines (2026-12-17): the
+            // overlay instead, above its two rows.
+            let you_armed: bool = native!(natives::IS_PED_ARMED, ped, 6i32);
+            let (line_mark, line_takedown) = self.mark_line(Some(hit).filter(|_| !you_armed), mark == Some(true));
+            if (mark_down && !self.mark_key) || line_mark {
+                say(self.guards.mark(hit, ped));
+            }
+            // The game's TAKEDOWN line: as U on them.
+            if line_takedown && takedown && !(takedown_down && !self.takedown_key) {
+                if self.guards.is_marked(hit) {
+                    say(self.guards.take_down_marked(ped));
+                } else {
+                    say(self.guards.take_down(hit, ped));
+                }
+            }
+        }
+        if mark.is_none() {
+            self.mark_line(None, false);
+        }
+        // TAKEDOWN with nobody aimed at: the guards go after everyone marked.
+        if !takedown && mark.is_none() && takedown_down && !self.takedown_key && self.guards.marked_count() > 0 {
+            say(self.guards.take_down_marked(ped));
+        }
+        self.mark_key = mark_down;
+        self.takedown_key = takedown_down;
+        // The game's own MARK / TAKEDOWN lines up: ours not drawn over them.
+        // Someone with a game script's own lines (a bartender, 2026-12-17): no overlay either (it lay over TIP); O
+        // and U still work.
+        let game_line = self.mark_line.is_some_and(|(_, group, _)| group != 0);
+        *TAKEDOWN.lock().unwrap_or_else(|e| e.into_inner()) = takedown && !game_line;
+        *MARK.lock().unwrap_or_else(|e| e.into_inner()) = mark.filter(|_| !game_line);
+        let extra = match target.filter(|_| takedown || mark.is_some()) {
+            Some(t) => match speech::script_group(t) {
+                Some((_, lines)) => lines.saturating_sub(1),
+                // Placed for a job, no script lines seen (a grocer: GREET only, 2026-12-17): a person's rows less
+                // TAUNT. (Right after a reload a bartender's lines go unseen; a fresh game sees them made.)
+                None if script_made(t) => 0,
+                None => u32::from(animals::is_animal(native!(natives::GET_ENTITY_MODEL, t))),
+            },
+            None => 0,
+        };
+        *EXTRA_ROWS.lock().unwrap_or_else(|e| e.into_inner()) = extra;
         self.guard_keys = keys;
+        let renamed = self.rename(words);
+        self.game_rows(target, words, renamed);
+        *RENAMED.lock().unwrap_or_else(|e| e.into_inner()) = renamed;
         *PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = words;
+    }
+
+    /// The interaction probe (2026-12-16: the game greys GREET/TAUNT out on guards): once per new aim target, its
+    /// interaction slots (enabled, active) and whether it defers interactions, logged for guards and anyone else; on a
+    /// guard, slots an ordinary ped had on that are off for the guard are switched on, and blocking is lifted.
+    fn probe_interactions(&mut self, target: Option<Guid>, guard: bool) {
+        if target == self.probed || !natives::has(natives::GET_ENTITY_INTERACTION_ENABLED) {
+            self.probed = target;
+            return;
+        }
+        self.probed = target;
+        let Some(t) = target else { return };
+        let read = |t: Guid| -> (u16, u16) {
+            let (mut on, mut active) = (0u16, 0u16);
+            for slot in 0..16i32 {
+                let e: bool = native!(natives::GET_ENTITY_INTERACTION_ENABLED, t, slot);
+                let a: bool = native!(natives::GET_ENTITY_INTERACTION_ACTIVE, t, slot);
+                on |= u16::from(e) << slot;
+                active |= u16::from(a) << slot;
+            }
+            (on, active)
+        };
+        let (on, active) = read(t);
+        let defer: bool = native!(natives::SHOULD_PED_DEFER_INTERACTION, t, false);
+        tracing::info!(guard, enabled = format_args!("{on:#06x}"), active = format_args!("{active:#06x}"), defer, "persistent bodyguards: interaction probe");
+        if !guard {
+            if on != 0 {
+                self.ordinary_slots = on;
+            }
+            let side: u32 = native!(natives::GET_PED_RELATIONSHIP_GROUP_HASH, t);
+            if side != 0 {
+                self.ordinary_side = side;
+            }
+            return;
+        }
+        let () = native!(natives::BLOCK_ENTITY_INTERACTION, t, false);
+        let () = native!(natives::PREVENT_ENTITY_INTERACTION, t, false);
+        let missing = self.ordinary_slots & !on;
+        for slot in 0..16i32 {
+            if missing & (1 << slot) != 0 {
+                let () = native!(natives::SET_ENTITY_INTERACTION_ENABLED, t, slot, true, false);
+            }
+        }
+        let (after, _) = read(t);
+        tracing::info!(ordinary = format_args!("{:#06x}", self.ordinary_slots), switched_on = format_args!("{missing:#06x}"), after = format_args!("{after:#06x}"), "persistent bodyguards: interaction probe: guard unblocked");
+    }
+
+    /// Grey-row test keys (2026-12-16): aiming at a guard, numpad 1 takes it out of your group, numpad 2 puts it in the
+    /// last ordinary ped's relationship group, numpad 3 lets it react to events again; you look whether GREET/TAUNT
+    /// turn white. Each is logged.
+    fn grey_test(&mut self, target: Option<Guid>, guard: bool) {
+        let keys = [0x61usize, 0x62, 0x63].map(key_down);
+        if guard && let Some(t) = target {
+            for (i, down) in keys.iter().enumerate() {
+                if !*down || self.grey_keys[i] {
+                    continue;
+                }
+                let what = match i {
+                    0 => {
+                        let () = native!(natives::REMOVE_PED_FROM_GROUP, t);
+                        "left your group"
+                    }
+                    1 => {
+                        if self.ordinary_side == 0 {
+                            say("Grey test: aim at an ordinary ped first");
+                            continue;
+                        }
+                        let () = native!(natives::SET_PED_RELATIONSHIP_GROUP_HASH, t, self.ordinary_side);
+                        "ordinary ped's relationship group"
+                    }
+                    _ => {
+                        let () = native!(natives::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, t, false);
+                        "reacts to events again"
+                    }
+                };
+                tracing::info!(test = i + 1, what, side = format_args!("{:#010x}", self.ordinary_side), "persistent bodyguards: grey test");
+                say(format!("Grey test {}: {what}", i + 1));
+            }
+        }
+        self.grey_keys = keys;
+    }
+
+    /// The game's aim-menu rows on a guard (2026-12-16): the game greys GREET/TAUNT out while a ped ignores events
+    /// (numpad-3 test: rows white once the guard reacted again), and guards ignore events so their orders hold. While
+    /// you aim at a guard it reacts again (after its rows got our words, so the game draws the white rows with them),
+    /// and pressing a row gives its order: the first row (control 0xF63A17F9, seen in the log) Stay or Follow, the
+    /// other two lock-on option controls Arm or Holster. Aim leaves it: it ignores events again.
+    fn game_rows(&mut self, target: Option<Guid>, words: Option<(bool, bool, bool)>, renamed: (bool, bool)) {
+        let guard = target.filter(|_| words.is_some());
+        if self.unblocked != guard {
+            if let Some(old) = self.unblocked.filter(|o| exists(*o)) {
+                let () = native!(natives::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, old, true);
+            }
+            self.unblocked = guard;
+            tracing::info!(on_guard = guard.is_some(), renamed = ?renamed, "persistent bodyguards: game rows");
+        }
+        let (Some(t), Some((staying, _, _))) = (guard, words) else { return };
+        // Every frame: the guard's own tick sets it back.
+        let () = native!(natives::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, t, false);
+        for (i, control) in LOCKON_OPTIONS.into_iter().enumerate() {
+            let pressed: bool = native!(natives::IS_CONTROL_JUST_PRESSED, 0i32, control);
+            if !pressed {
+                continue;
+            }
+            let order = match i {
+                0 if staying => people::Order::Follow,
+                0 => people::Order::Stay,
+                _ => people::Order::Arm,
+            };
+            tracing::info!(control = format_args!("{control:#010x}"), ?order, "persistent bodyguards: game row pressed");
+            say(self.guards.order(t, order));
+        }
+    }
+
+    /// The game's aim-menu rows with our orders while the target is a guard (`words`: staying, armed, away), the game's
+    /// words again otherwise; which rows read ours now.
+    fn rename(&mut self, words: Option<(bool, bool, bool)>) -> (bool, bool) {
+        if !labels::ready() {
+            return (false, false);
+        }
+        let (first_row, second_row) = self
+            .row_labels
+            .get_or_insert_with(|| {
+                let pick = |names: &[&str], words: &[&str]| -> Vec<u32> {
+                    let found: Vec<(&str, Option<String>)> =
+                        names.iter().map(|n| (*n, labels::words(people::joaat(n)))).collect();
+                    tracing::info!(?found, "persistent bodyguards: aim menu labels");
+                    found
+                        .iter()
+                        .filter(|(_, w)| w.as_deref().is_some_and(|w| words.iter().any(|x| w.trim().eq_ignore_ascii_case(x))))
+                        .map(|(n, _)| people::joaat(n))
+                        .collect()
+                };
+                (pick(&FIRST_ROW.0, &FIRST_ROW.1), pick(&SECOND_ROW.0, &SECOND_ROW.1))
+            })
+            .clone();
+        let Some((staying, armed, _)) = words else {
+            if labels::any_set() {
+                labels::clear_all();
+            }
+            return (false, false);
+        };
+        let mut first = false;
+        for l in &first_row {
+            first |= labels::set(*l, if staying { "FOLLOW" } else { "STAY" });
+        }
+        let mut second = false;
+        for l in &second_row {
+            second |= labels::set(*l, if armed { "HOLSTER" } else { "ARM" });
+        }
+        (first, second)
     }
 
     /// One frame of Persistent Bodyguard: the bodyguards and their prompts, and its keys (F5 to F8).
@@ -279,6 +791,7 @@ impl Mods {
         let Some(ped) = read_u64(natives::base() + LOCAL_PLAYER).filter(|p| *p != 0).and_then(|_| player()) else { return };
         SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(now);
         self.guards.tick(ped, now);
+        self.speech.tick(ped);
         self.guard_aim(ped);
         // The menu: its key opens and closes it; up and down pick a row, left and right the guard to hire, choose does
         // the row, back closes it.
@@ -291,6 +804,12 @@ impl Mods {
         if pressed(0) {
             open = if open.is_some() { None } else { Some((0, self.guard_model.min(menu::GUARDS.len() - 1))) };
             if open.is_some() {
+                // The Weapon row starts at the weapon the guards are handed now.
+                if self.weapons.is_empty() {
+                    self.weapons = people::weapon_choices();
+                }
+                let now_key = self.guards.options().weapon;
+                self.weapon_pick = self.weapons.iter().position(|(_, k)| *k == now_key).unwrap_or(0);
                 sound("open");
             }
         } else if let Some((at, who)) = open.as_mut() {
@@ -303,6 +822,9 @@ impl Mods {
                 *who = (*who + guards - 1) % guards;
             } else if pressed(4) && *at == 1 {
                 *who = (*who + 1) % guards;
+            } else if (pressed(3) || pressed(4)) && *at == 2 {
+                let n = self.weapons.len();
+                self.weapon_pick = if pressed(3) { (self.weapon_pick + n - 1) % n } else { (self.weapon_pick + 1) % n };
             } else if pressed(6) {
                 open = None;
             } else if pressed(5) {
@@ -313,8 +835,14 @@ impl Mods {
                         *who = (*who + 1) % guards;
                         Ok(format!("Next to hire: {}", menu::GUARDS[*who].0))
                     }
-                    2 => self.guards.post_here(model, ped, 0),
-                    3 => self.guards.remove_post(ped),
+                    2 => {
+                        let (name, key) = self.weapons[self.weapon_pick];
+                        Ok(self.guards.set_weapon(key, name))
+                    }
+                    3 => Ok(self.guards.toggle_godmode()),
+                    4 => Ok(self.guards.toggle_friendly_fire(ped)),
+                    5 => self.guards.post_here(model, ped, 0),
+                    6 => self.guards.remove_post(ped),
                     _ => Ok(self.guards.dismiss()),
                 });
             }
@@ -332,6 +860,10 @@ impl Mods {
             }
         }
         *MENU.lock().unwrap_or_else(|e| e.into_inner()) = open;
+        *MENU_OPTIONS.lock().unwrap_or_else(|e| e.into_inner()) = {
+            let o = self.guards.options();
+            (self.weapon_pick, o.godmode, o.friendly_fire)
+        };
         self.hot_keys = keys;
         if let Some(Ok(words) | Err(words)) = words {
             say(words);

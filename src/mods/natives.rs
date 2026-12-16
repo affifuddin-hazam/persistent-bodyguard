@@ -49,6 +49,53 @@ natives! {
     CREATE_GROUP = 0xF011E5C26FC8F141, 0x4BC8C20;
     IS_ENTITY_A_MISSION_ENTITY = 0xB24B442EEC7E6F09, 0x3C0D820;
     DISABLE_CONTROL_ACTION = 0xF863094301664992, 0x4BC94F0;
+    // Guard godmode (2026-12-16; GhostMenu's God mode uses this one in game).
+    SET_ENTITY_INVINCIBLE = 0x3BD903475A3C78C9, 0x3C14370;
+    // Why the game greys out GREET/TAUNT on a guard (2026-12-16 probe; VISE's 1.0.2.1 tables). Optional: the mod
+    // starts without them (mods.rs OPTIONAL).
+    GET_ENTITY_INTERACTION_ENABLED = 0x84E5854E21FEB0E7, 0x3C0A180;
+    GET_ENTITY_INTERACTION_ACTIVE = 0xBA0B3E22173F9FD0, 0x3C0A120;
+    SET_ENTITY_INTERACTION_ENABLED = 0x7B6D151AC33AA2EA, 0x3C13DF0;
+    BLOCK_ENTITY_INTERACTION = 0x6B50ABCAE5A23505, 0x4BC6DC0;
+    PREVENT_ENTITY_INTERACTION = 0xFB52909D66F4178B, 0x3C0FDC0;
+    SHOULD_PED_DEFER_INTERACTION = 0x62F1DE37E51C3AF3, 0x4BDBF40;
+    // Speech spy (2026-12-16; VISE ambient-speech notes, 1.0.2.1): what the player is saying. Optional.
+    // Game interactions (2026-12-17 test: our own lines in the aim menu; VISE's 1.0.2.1 table and prompt_helpers).
+    REGISTER_STANDALONE_INTERACTION = 0x80354D9FD1E3C19F, 0x45050E0;
+    UNREGISTER_STANDALONE_INTERACTION = 0x00F6E2618E1D85F7, 0x450A950;
+    GRANT_INTERACTION = 0x1E2183CFA8476A5B, 0x4502530;
+    GET_HAS_INTERACTION_BEEN_COMPLETED = 0xBBCAC00C33D6CC3C, 0x44FF740;
+    // The game's own aim-menu lines (2026-12-17 spy on a bartender's TIP: group on the ped, options, text, include).
+    REGISTER_INTERACTION_GROUP = 0x4C941FA2C85614FE, 0x4504DD0;
+    ADD_INTERACTION_OPTION = 0xA484B343073ABC02, 0x44FBFC0;
+    INCLUDE_INTERACTION_GROUP = 0xD3A9B7AF2AB611C6, 0x45028E0;
+    UNREGISTER_INTERACTION_GROUP = 0xD00BBC05BA38C563, 0x450A780;
+    IS_INTERACTION_GROUP_VALID = 0x930F936E10AE013E, 0x4502EE0;
+    // Telling a bartender (a script's own lines) from a street person (2026-12-17 diagnostic).
+    GET_ENTITY_POPULATION_TYPE = 0x492847A4521D779D, 0x3C0A5A0;
+    GET_LINKED_INTERACTION_HASH_OF_ENTITY = 0x3BFBC0CDD9318DB2, 0x3C0B790;
+    GET_PLAYER_GROUP_OPTION_FROM_INDEX = 0xCA41C9B9C49CCCF3, 0x4500F70;
+    GET_PED_INTERACTION_PERSONALITY = 0x4507736D2852C381, 0x4BCCD30;
+    GET_PLAYING_SPEECH_CONTEXT = 0x56C92433B5671DD7, 0x4BF4970;
+    GET_LAST_PLAYED_SPEECH_FOR_PED = 0x897996699400483D, 0x4BF44A0;
+    // Protected people (shop and story NPCs: "it can't take down protected npc", 2026-12-16) lose their damage immunity
+    // when sent for takedown, as Menyoo's "Hurt Protected NPCs" does. Handlers found in the 1.0.2.1 exe by their hash
+    // (the same scan puts SET_ENTITY_INVINCIBLE at its known 0x3C14370); optional.
+    SET_ENTITY_CAN_BE_DAMAGED = 0x46F179E0F2F92ADD, 0x3C13310;
+    SET_ENTITY_PROOFS = 0x9076F4470511F663, 0x3C14AC0;
+    GET_ENTITY_CAN_BE_DAMAGED = 0x0D0FFA028A20618C, 0x3C09B60;
+    // A second car for the guards your car has no seat for (2026-12-16). GET_CLOSEST_VEHICLE as GhostMenu has it; the
+    // others found in the 1.0.2.1 exe by their hash (16-byte aligned starts, as the known ones). Optional.
+    GET_CLOSEST_VEHICLE = 0xC9BAE7E4AD0BA2FC, 0x4A824C0;
+    GET_PED_IN_VEHICLE_SEAT = 0x8F49AC9944BF22DD, 0x4A85110;
+    TASK_VEHICLE_ESCORT = 0xA0CFDBFFF0591B48, 0x44C9520;
+    // The second car's driver goes after you with the game's drive task, as Kerosene's Auto Drive (works in game) calls
+    // it: (ped, vehicle, where, speed m/s, 1, 0, driving style, stop range, -1). VISE's 1.0.2.1 table.
+    TASK_VEHICLE_DRIVE_TO_COORD = 0x9A6288581D5D55D0, 0x44C9120;
+    // Who hurt you (2026-12-16 hit watch; VISE 1.0.2.1 table). Optional.
+    IS_ENTITY_LAST_DAMAGED_BY_ENTITY = 0x00536222C13D725E, 0x3C0E1E0;
+    // Which of the game's aim-menu rows you press (2026-12-16; hash and handler from VISE's 1.0.2.1 tables).
+    IS_CONTROL_JUST_PRESSED = 0xE224B6D0A7FBE8EF, 0x4BCF540;
     GET_PLAYER_INDEX = 0x26A8372BB81C7A4F, 0x4501320;
     GET_PLAYER_TARGET_ENTITY = 0x6637598F5199C222, 0x45014D0;
     GET_ENTITY_PLAYER_IS_FREE_AIMING_AT = 0xF47CF152597E83EE, 0x44FF1E0;
@@ -70,6 +117,9 @@ natives! {
     CLEAR_ENTITY_LAST_DAMAGE_ENTITY = 0xB23102F044E65382, 0x3C063A0;
     GET_PED_NEARBY_PEDS = 0x8173B594DC070A03, 0x4BCB640;
     IS_VEHICLE_SEAT_FREE = 0x355B131B1FAD3E4E, 0x4A8A720;
+    // Guards walk to the door and get in (2026-12-16: they were put in their seats); VISE's 1.0.2.1 tables:
+    // (ped, vehicle, timeout ms, seat, speed, flags), "silently aborts if timeoutMs == 0".
+    TASK_ENTER_VEHICLE = 0xB92F63573DF1AF55, 0x4BFA020;
     TASK_LEAVE_ANY_VEHICLE = 0xC090DDB8AFB2AB20, 0x44C7440;
     GET_ENTITY_SPEED = 0x5ACC207E04945AEF, 0x3C0A900;
     GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS = 0x4F1ED7B7E7660CD7, 0x3C0BD10;
@@ -92,6 +142,15 @@ natives! {
     GET_SHAPE_TEST_RESULT = 0xAEF704E212175383, 0x445F390;
     PERSCHAR_HASH_OF_PED = 0xE14D40F7F7B2B95D, 0x4BCDE10;
     GET_ENTITY_COORDS = 0x6C660BB25792A0F9, 0x3C09D00;
+    // Bodyguards+ (Kerosene addon) calls it SET_PED_LAW_BEHAVIOUR; unnamed in the 1.0.2.1 table.
+    SET_PED_LAW_BEHAVIOUR = 0x0E8BD0B87E6522A1, 0x3E90CC0;
+    // Runs after a TAKEDOWN target (GhostMenu's police use it the same way).
+    TASK_GO_TO_ENTITY = 0x14F2E77D95F8EDBA, 0x44C6440;
+    // The guards' own relationship group (2026-12-16; names and arguments from openrage's 1.0.2.1 native list: (name
+    // hash, out group) and (level, group, group); level 0 companion, as horizonteam2026-dev/persistent-bodyguard-vn).
+    ADD_RELATIONSHIP_GROUP = 0xD6A6DBC9C781CF9A, 0x4BC66A0;
+    SET_RELATIONSHIP_BETWEEN_GROUPS = 0xC8A5C85240DA1476, 0x4BDB410;
+    IS_ENTITY_A_PED = 0xD225B15A307E896E, 0x3C0D880;
     GET_ENTITY_HEADING = 0x91D0AAF83DCF226A, 0x3C09ED0;
     SET_ENTITY_COORDS_AND_HEADING = 0xA3DF0FC3F6E71CA9, 0x3C135B0;
     IS_ENTITY_IN_AIR = 0xB68DFF497791C813, 0x3C0DED0;

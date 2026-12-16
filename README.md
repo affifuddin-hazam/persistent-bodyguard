@@ -6,28 +6,32 @@
 
 ## What it does
 
-- **Hire up to 7 bodyguards** from 8 types (private security, coast guard, penthouse security, bouncers, Guardia,
-  hitman, Valentina's bodyguard, female security). They follow you in formation, get into your car, fight anyone who
-  attacks you or them, catch up after a teleport, and never turn on you.
+- **Hire up to 7 bodyguards** from 32 types: security, police, gangs, bikers, mafia, cartel and more. They follow you,
+  walk to your car and get in, fight anyone who attacks you or them, and never turn on you. If your car is full or
+  they fall far behind, they get a car like yours and drive after you.
 - **Guard posts.** Stand somewhere, face the way you want, and post a guard there. Posted guards stand guard (arms
   crossed, or holding their weapon when armed), tell off anyone who walks up and fight them if they don't leave, move
   freely in a fight, then walk back to their spot.
 - **Persistent.** Your bodyguards and posts come back every time you load the game. Guards already standing in the world
   are taken back instead of being spawned twice.
-- **Orders by aiming.** Lock on to one of your guards and its orders appear above the game's own GREET and TAUNT:
-  Stay, Follow, Holster or Arm, and Back to post.
+- **Orders in the game's own menu.** Lock on to one of your guards and the game's menu reads STAY / FOLLOW and
+  HOLSTER / ARM instead of GREET and TAUNT.
+- **Mark and take down.** Lock on to anyone else: MARK adds them to a list (a pink marker on the map), TAKEDOWN sends
+  your guards after them, or after everyone you marked. On most people both are lines of the game's own menu.
+- **Guard options** in the menu: any weapon for your guards, godmode, and friendly fire.
+- **Lucia and Jason** are always on your side: guards never attack them and they can't be marked.
 - **One small menu** (F3), and every key can be changed.
 
 
 ## Requirements
 
 - GTA VI (Xbox Series build 1.0.2.1) running on PC through **larp** (or another VIctory-based layer).
-- **[ViceHook](https://github.com/0x000NULL/vicehook/releases/latest)**, installed in the layer's `mods` folder. For
+- **[ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10 or newer**, installed in the layer's `mods` folder. For
   larp, also put ViceHook's loader (`xinput1_4.dll` from `bin\larp` in the ViceHook release) next to `larp.exe`.
 
 ## Install
 
-1. Download `PersistentBodyguard-v1.0.2.zip` from [Releases](../../releases).
+1. Download `PersistentBodyguard-v1.1.0.zip` from [Releases](../../releases).
 2. Copy what's in its `mods` folder (`PersistentBodyguards.asi` and the `PersistentBodyguards` folder) into your
    layer's `mods` folder, next to `ViceHook.dll`.
 3. Start the game. A small banner shows top left when the mod has loaded.
@@ -42,9 +46,10 @@
 | **Enter** | Choose |
 | **Backspace** | Close |
 
-Menu rows: Hire a bodyguard · Model · Post a guard here · Remove nearest post · Dismiss all.
+Menu rows: Hire a bodyguard · Model · Weapon · Godmode · Friendly fire · Post a guard here · Remove nearest post ·
+Dismiss all. Left / Right changes the model, weapon or setting on its row.
 
-While locked on to one of your guards:
+While locked on to one of your guards, use the game's own menu lines (STAY / FOLLOW, HOLSTER / ARM), or:
 
 | Key | Order |
 |---|---|
@@ -52,6 +57,17 @@ While locked on to one of your guards:
 | **G** | Follow me |
 | **Y** | Holster / arm |
 | **H** | Back to post (a posted guard you sent off) |
+
+While locked on to anyone else (a bodyguard following you):
+
+| Key | What it does |
+|---|---|
+| **F** (game line) or **O** | Mark / unmark them |
+| **C** (game line) or **U** | Take them down; on someone marked, take down everyone marked |
+| **U** (aiming at nobody) | Take down everyone marked |
+
+On shop staff, bartenders and other people with menu lines of their own, MARK and TAKEDOWN show above those lines on
+O and U, so the game's own lines stay as they are. While you hold a weapon they show above DEFUSE / WARN.
 
 ## Changing keys
 
@@ -68,6 +84,7 @@ and F7. Updating from v1.0.1 or older: your ini keeps F6; set `menu = F3` there 
 |---|---|
 | `PersistentBodyguards\bodyguards.txt` | Your hired bodyguards |
 | `PersistentBodyguards\guard-posts.txt` | Your guard posts (model, position, facing) |
+| `PersistentBodyguards\options.txt` | Guard weapon, godmode and friendly fire |
 | `PersistentBodyguards.log` | What the mod did, for bug reports |
 
 ## Known issues
@@ -75,11 +92,17 @@ and F7. Updating from v1.0.1 or older: your ini keeps F6; set `menu = F3` there 
 - Loading a save from the pause menu crashed once during testing; this is being investigated. Saving and quitting,
   then starting the game again, is safe.
 - Built for game build 1.0.2.1 only. On any other build the mod turns itself off.
+- With a controller, the TAKEDOWN menu line doesn't work yet; use U.
+- MARK and TAKEDOWN can't sit next to each other in the game's menu: the game sorts its lines by type.
+- Right after reloading the mod in game (Insert), a bartender's own lines may be replaced until you walk away and
+  come back. Starting the game normally is not affected.
 
 ## Credits
 
 - Bodyguard behaviour is partly based on **Kerosene** by ACDevkit and contributors (MIT License; see `NOTICE.txt`).
 - Runs on **[ViceHook](https://github.com/0x000NULL/vicehook)** (MIT License).
+- The game text and menu-line hooks are adapted from **[VISE](https://github.com/letilav0/VISE)** by letilav0
+  (MIT License; see `NOTICE.txt`).
 - Lettering: **Barlow Condensed** (SIL Open Font License).
 - Menu sounds from Freesound, both CC0: "Click 01_Minimal UI Sounds" by cabled_mess and "sfx_rpg_ui_confirm" by
   MATUSTRM.
@@ -99,5 +122,5 @@ C++ build tools.
 
 Copyright (c) 2026 Apiz Pudin. Persistent Bodyguard is free software under the
 [GNU General Public License v3.0](LICENSE): you can use, change and share it, and anything you share that is built
-from it must stay under the GPL with its source and this credit. Parts adapted from Kerosene and gta6master keep their
-MIT licenses (see `NOTICE.txt`).
+from it must stay under the GPL with its source and this credit. Parts adapted from Kerosene, gta6master and VISE keep
+their MIT licenses (see `NOTICE.txt`).

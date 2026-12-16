@@ -43,6 +43,27 @@ pub struct Hook {
     /// `spawnPed(model key, position, heading, out)`: waits (script frames) for the game's async create; true when
     /// the ped is there. May fail on builds where ViceHook cannot find the script program (Kerosene's notes).
     pub spawn_ped: Option<extern "C" fn(u64, Vector3, f32, *mut [u64; 2]) -> i32>,
+    /// `spawnVehicle(model key, position, heading, out)`: waits for the game's async create, like spawnPed.
+    pub spawn_vehicle: Option<extern "C" fn(u64, Vector3, f32, *mut [u64; 2]) -> i32>,
+    /// `giveWeapon(ped, weapon key)` (ViceHook 0.6.0+): gives one weapon as the game's weapon cheats do and waits for
+    /// it (a few frames), only from a script fiber; true when the ped got it.
+    pub give_weapon: Option<extern "C" fn(Entity, u32) -> i32>,
+    /// `unloadHandlerRegister(module, handler)` (ViceHook 0.10.0+): runs `handler` on the script thread just before a
+    /// reload unloads us (natives work, nothing may wait).
+    pub unload_register: Option<extern "C" fn(HMODULE, extern "C" fn())>,
+    /// `nativeWatch(id, watcher)` (ViceHook 0.10.0+): `watcher(id, args, argc, ret)` after each game-script call.
+    /// `mapMarkerAddForEntity(entity, style)` / `mapMarkerRemove(id)` (ViceHook 0.10.0+): the game's own map marker.
+    pub marker_add: Option<extern "C" fn(Entity, u32) -> i32>,
+    pub marker_remove: Option<extern "C" fn(i32) -> i32>,
+    pub native_watch: Option<extern "C" fn(u64, extern "C" fn(u64, *const u64, i32, *const u64)) -> i32>,
+}
+
+/// ViceHook's `Entity` (sdk/inc/types.h): two 64-bit words, passed by value as the SDK declares it.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Entity {
+    pub a: u64,
+    pub b: u64,
 }
 
 /// ViceHook's `Vector3` (sdk/inc/types.h): x, y, z and an unused fourth lane, packed in 16 bytes.
@@ -102,8 +123,29 @@ pub fn bind() -> Option<&'static Hook> {
         game_base: f!(c"getGameBase"),
         version: f!(c"getHookVersion"),
         // SAFETY: as above.
+        // SAFETY: as above.
+        spawn_vehicle: get(c"spawnVehicle").map(|f| unsafe {
+            std::mem::transmute::<*const c_void, extern "C" fn(u64, Vector3, f32, *mut [u64; 2]) -> i32>(f)
+        }),
         spawn_ped: get(c"spawnPed").map(|f| unsafe {
             std::mem::transmute::<*const c_void, extern "C" fn(u64, Vector3, f32, *mut [u64; 2]) -> i32>(f)
+        }),
+        // SAFETY: as above.
+        give_weapon: get(c"giveWeapon")
+            .map(|f| unsafe { std::mem::transmute::<*const c_void, extern "C" fn(Entity, u32) -> i32>(f) }),
+        // SAFETY: as above.
+        unload_register: get(c"unloadHandlerRegister").map(|f| unsafe {
+            std::mem::transmute::<*const c_void, extern "C" fn(HMODULE, extern "C" fn())>(f)
+        }),
+        // SAFETY: as above.
+        marker_add: get(c"mapMarkerAddForEntity")
+            .map(|f| unsafe { std::mem::transmute::<*const c_void, extern "C" fn(Entity, u32) -> i32>(f) }),
+        // SAFETY: as above.
+        marker_remove: get(c"mapMarkerRemove")
+            .map(|f| unsafe { std::mem::transmute::<*const c_void, extern "C" fn(i32) -> i32>(f) }),
+        // SAFETY: as above.
+        native_watch: get(c"nativeWatch").map(|f| unsafe {
+            std::mem::transmute::<*const c_void, extern "C" fn(u64, extern "C" fn(u64, *const u64, i32, *const u64)) -> i32>(f)
         }),
     };
     let _ = HOOK.set(hook);

@@ -19,6 +19,10 @@ pub(crate) struct Keys {
     pub follow: u8,
     pub weapon: u8,
     pub post: u8,
+    /// TAKEDOWN: aiming at someone, your bodyguards take them down.
+    pub takedown: u8,
+    /// MARK: aiming at someone, marks or unmarks them; TAKEDOWN with nobody aimed at sends the guards after the marked.
+    pub mark: u8,
 }
 
 const DEFAULTS: Keys = Keys {
@@ -33,14 +37,19 @@ const DEFAULTS: Keys = Keys {
     follow: b'G',
     weapon: b'Y',
     post: b'H',
+    // U: free in VODKA's bindings (J, K, L look around; T, G, Y, H are the orders).
+    takedown: b'U',
+    // O: free in VODKA's bindings (2026-12-16).
+    mark: b'O',
 };
 
 /// The ini's names, in the order they are written.
-const NAMES: [&str; 11] = ["menu", "up", "down", "left", "right", "choose", "back", "stay", "follow", "weapon", "post"];
+const NAMES: [&str; 13] =
+    ["menu", "up", "down", "left", "right", "choose", "back", "stay", "follow", "weapon", "post", "takedown", "mark"];
 
 impl Keys {
     fn get(&self, i: usize) -> u8 {
-        [self.menu, self.up, self.down, self.left, self.right, self.choose, self.back, self.stay, self.follow, self.weapon, self.post][i]
+        [self.menu, self.up, self.down, self.left, self.right, self.choose, self.back, self.stay, self.follow, self.weapon, self.post, self.takedown, self.mark][i]
     }
     fn set(&mut self, i: usize, vk: u8) {
         let slot = [
@@ -55,6 +64,8 @@ impl Keys {
             &mut self.follow,
             &mut self.weapon,
             &mut self.post,
+            &mut self.takedown,
+            &mut self.mark,
         ];
         *slot.into_iter().nth(i).expect("a key") = vk;
     }
@@ -156,7 +167,7 @@ fn load() -> Keys {
     }
     // The menu keys only clash with each other while it is open, and the orders only while aiming: each group is
     // checked by itself (the menu key against everything).
-    let groups: [&[usize]; 2] = [&[0, 1, 2, 3, 4, 5, 6], &[0, 7, 8, 9, 10]];
+    let groups: [&[usize]; 2] = [&[0, 1, 2, 3, 4, 5, 6], &[0, 7, 8, 9, 10, 11, 12]];
     for group in groups {
         for (a, &i) in group.iter().enumerate() {
             for &j in &group[a + 1..] {

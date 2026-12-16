@@ -155,7 +155,8 @@ fn put(hook: &Hook, w: f32, h: f32, (texture, sw, sh): (i32, f32, f32), x: f32, 
 /// The game lays its prompts out in a 16:9 box centred in the window (2026-12-11: fullscreen 1920x1080 under VODKA
 /// put the game's caps ~26 px further right than ours): that 1850x1013 window had 24.5 px bars each side, so the caps
 /// sit 37.5 px in from the box's right edge, and the box's height is the 1013.
-pub fn guard_prompts(hook: &Hook, art: &mut Art, staying: bool, armed: bool, away_from_post: bool) {
+/// `renamed`: the game's own GREET / TAUNT rows read Stay-Follow / Holster-Arm now (2026-12-16), so ours leaves them out.
+pub fn guard_prompts(hook: &Hook, art: &mut Art, staying: bool, armed: bool, away_from_post: bool, renamed: (bool, bool)) {
     let (w, h) = art.window();
     let (box_x, box_y, box_w, box_h) = hud_box(w, h);
     let u = box_h / 1013.0;
@@ -166,14 +167,45 @@ pub fn guard_prompts(hook: &Hook, art: &mut Art, staying: bool, armed: bool, awa
     if away_from_post {
         rows.push(("p-post", keys.post));
     }
-    rows.push(if staying { ("p-follow", keys.follow) } else { ("p-stay", keys.stay) });
-    rows.push(("p-holster", keys.weapon));
-    if !armed {
-        rows.last_mut().expect("a row").0 = "p-arm";
+    if !renamed.0 {
+        rows.push(if staying { ("p-follow", keys.follow) } else { ("p-stay", keys.stay) });
+    }
+    if !renamed.1 {
+        rows.push((if armed { "p-holster" } else { "p-arm" }, keys.weapon));
     }
     let n = rows.len();
     for (i, (word, key)) in rows.into_iter().enumerate() {
         let cy = bottom - (153.0 + 48.0 * (n - i) as f32) * u;
+        let Some(cap) = art.ui(hook, &format!("cap-{}", crate::keys::label(key))) else { continue };
+        let cap_x = right - cap.1 * u;
+        put(hook, w, h, cap, cap_x, cy - cap.2 * u / 2.0, u, 1.0);
+        if let Some(text) = art.ui(hook, word) {
+            put(hook, w, h, text, cap_x - 13.0 * u - text.1 * u, cy - text.2 * u / 2.0, u, 1.0);
+        }
+    }
+}
+
+/// TAKEDOWN, with its key's cap, where the game's aim menu has its rows (above its GREET and TAUNT), as
+/// [`guard_prompts`] lays them out: shown while you aim at someone and a bodyguard follows you.
+/// `takedown`: TAKEDOWN shows; `mark`: MARK (or UNMARK, for someone marked already) shows above it (2026-12-16).
+/// `extra`: rows the game shows beyond a person's two (a dog's third, a bartender's own lines): ours sit above them.
+pub fn takedown_prompt(hook: &Hook, art: &mut Art, takedown: bool, mark: Option<bool>, extra: u32) {
+    let (w, h) = art.window();
+    let (box_x, box_y, box_w, box_h) = hud_box(w, h);
+    let u = box_h / 1013.0;
+    let right = box_x + box_w - 37.5 * u;
+    let keys = crate::keys::get();
+    let mut rows = Vec::with_capacity(2);
+    if let Some(marked) = mark {
+        rows.push((if marked { "p-unmark" } else { "p-mark" }, keys.mark));
+    }
+    if takedown {
+        rows.push(("p-takedown", keys.takedown));
+    }
+    let n = rows.len();
+    for (i, (word, key)) in rows.into_iter().enumerate() {
+        let extra = 48.0 * extra.min(6) as f32;
+        let cy = box_y + box_h - (153.0 + extra + 48.0 * (n - i) as f32) * u;
         let Some(cap) = art.ui(hook, &format!("cap-{}", crate::keys::label(key))) else { continue };
         let cap_x = right - cap.1 * u;
         put(hook, w, h, cap, cap_x, cy - cap.2 * u / 2.0, u, 1.0);
@@ -229,7 +261,7 @@ pub fn banner(hook: &Hook, art: &mut Art, since: Option<Instant>) {
 }
 
 /// The rows of Persistent Bodyguard's menu: their pictures (`m-<name>-on/off`).
-const MENU_ROWS: [&str; 5] = ["hire", "who", "posthere", "remove", "dismiss"];
+const MENU_ROWS: [&str; 8] = ["hire", "who", "weapon", "god", "ff", "posthere", "remove", "dismiss"];
 /// The menu card's layout (tools/ui_art.py, game-window pixels): rows 40 tall from 10 down, the key line under them.
 const ROW_H: f32 = 40.0;
 const ROWS_TOP: f32 = 10.0;
@@ -245,7 +277,8 @@ fn menu_card_at(art: &mut Art, hook: &Hook) -> (f32, f32, f32) {
 /// Persistent Bodyguard's menu, top left: the logo, then one flat dark card with a pink edge (chosen
 /// 2026-12-09) holding the rows (the picked one white on a soft pink highlight, Model with the guard to hire on the
 /// right) and the keys from the ini with what they do.
-pub fn menu_box(hook: &Hook, art: &mut Art, at: usize, who: usize) {
+/// `weapon`: the Weapon row's choice (its pictures `x-<i>-on/off`); `god`: guard godmode on.
+pub fn menu_box(hook: &Hook, art: &mut Art, at: usize, who: usize, (weapon, god, ff): (usize, bool, bool)) {
     let (w, h) = art.window();
     let u = h / 1013.0;
     let (cx, cy0, _) = menu_card_at(art, hook);
@@ -265,8 +298,16 @@ pub fn menu_box(hook: &Hook, art: &mut Art, at: usize, who: usize) {
         if let Some(label) = art.ui(hook, &format!("m-{row}-{}", if on { "on" } else { "off" })) {
             put(hook, w, h, label, (cx + 24.0) * u, (mid - label.2 / 2.0) * u, u, 1.0);
         }
-        if *row == "who"
-            && let Some(name) = art.ui(hook, &format!("w-{who}-{}", if on { "on" } else { "off" }))
+        let state = if on { "on" } else { "off" };
+        let value = match *row {
+            "who" => Some(format!("w-{who}-{state}")),
+            "weapon" => Some(format!("x-{weapon}-{state}")),
+            "god" => Some(format!("g-{}-{state}", if god { "yes" } else { "no" })),
+            "ff" => Some(format!("g-{}-{state}", if ff { "yes" } else { "no" })),
+            _ => None,
+        };
+        if let Some(value) = value
+            && let Some(name) = art.ui(hook, &value)
         {
             put(hook, w, h, name, (cx + CARD_W - 22.0 - name.1) * u, (mid - name.2 / 2.0) * u, u, 1.0);
         }
