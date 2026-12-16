@@ -31,7 +31,7 @@
 
 ## Install
 
-1. Download `PersistentBodyguard-v1.1.0.zip` from [Releases](../../releases).
+1. Download `PersistentBodyguard-v1.1.1.zip` from [Releases](../../releases).
 2. Copy what's in its `mods` folder (`PersistentBodyguards.asi` and the `PersistentBodyguards` folder) into your
    layer's `mods` folder, next to `ViceHook.dll`.
 3. Start the game. A small banner shows top left when the mod has loaded.

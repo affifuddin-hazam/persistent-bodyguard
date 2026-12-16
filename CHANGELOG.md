@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.1
+
+- MARK and TAKEDOWN stay lines of the game's own menu while you hold a weapon (v1.1.0 drew them on the overlay then).
+
 ## v1.1.0
 
 - Guard orders use the game's own aim menu: locked on to a guard, GREET and TAUNT read STAY / FOLLOW and
