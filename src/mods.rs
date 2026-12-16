@@ -585,10 +585,7 @@ impl Mods {
             && !native!(natives::IS_PED_A_PLAYER, hit)
         {
             mark = Some(self.guards.is_marked(hit));
-            // You holding a weapon: the game's menu turns to DEFUSE / WARN and greys our lines (2026-12-17): the
-            // overlay instead, above its two rows.
-            let you_armed: bool = native!(natives::IS_PED_ARMED, ped, 6i32);
-            let (line_mark, line_takedown) = self.mark_line(Some(hit).filter(|_| !you_armed), mark == Some(true));
+            let (line_mark, line_takedown) = self.mark_line(Some(hit), mark == Some(true));
             if (mark_down && !self.mark_key) || line_mark {
                 say(self.guards.mark(hit, ped));
             }

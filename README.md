@@ -67,7 +67,7 @@ While locked on to anyone else (a bodyguard following you):
 | **U** (aiming at nobody) | Take down everyone marked |
 
 On shop staff, bartenders and other people with menu lines of their own, MARK and TAKEDOWN show above those lines on
-O and U, so the game's own lines stay as they are. While you hold a weapon they show above DEFUSE / WARN.
+O and U, so the game's own lines stay as they are.
 
 ## Changing keys
 
