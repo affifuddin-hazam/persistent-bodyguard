@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.2
+
+- Friendly fire off now really protects your guards from you: a guard your aim is on (aim assist too) can't be hurt
+  while you aim at it, and for a moment after.
+- MARK only shows when you have bodyguards, and never on Jason or Lucia when they're with you as a companion (they
+  were only recognised by their usual model before).
+- On a guard you greeted, the game's GOODBYE line reads STAY / FOLLOW too (looked up by its likely names; if the game
+  names it differently, GOODBYE stays as it is).
+
 ## v1.1.1
 
 - MARK and TAKEDOWN stay lines of the game's own menu while you hold a weapon (v1.1.0 drew them on the overlay then).

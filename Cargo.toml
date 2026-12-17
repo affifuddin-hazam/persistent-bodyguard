@@ -1,6 +1,6 @@
 [package]
 name = "persistent-bodyguard"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Persistent Bodyguard: bodyguards and guard posts that stay with you in GTA VI, as a ViceHook plugin (.asi)"

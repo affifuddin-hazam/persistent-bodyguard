@@ -16,9 +16,10 @@
   are taken back instead of being spawned twice.
 - **Orders in the game's own menu.** Lock on to one of your guards and the game's menu reads STAY / FOLLOW and
   HOLSTER / ARM instead of GREET and TAUNT.
-- **Mark and take down.** Lock on to anyone else: MARK adds them to a list (a pink marker on the map), TAKEDOWN sends
+- **Mark and take down.** With bodyguards hired, lock on to anyone else: MARK adds them to a list (a pink marker on the map), TAKEDOWN sends
   your guards after them, or after everyone you marked. On most people both are lines of the game's own menu.
-- **Guard options** in the menu: any weapon for your guards, godmode, and friendly fire.
+- **Guard options** in the menu: any weapon for your guards, godmode, and friendly fire (off: you can't hurt your
+  guards, even when aim assist locks on to one).
 - **Lucia and Jason** are always on your side: guards never attack them and they can't be marked.
 - **One small menu** (F3), and every key can be changed.
 
@@ -40,7 +41,7 @@
 
 ## Install
 
-1. Download `PersistentBodyguard-v1.1.1.zip` from [Releases](../../releases).
+1. Download `PersistentBodyguard-v1.1.2.zip` from [Releases](../../releases).
 2. Copy what's in its `mods` folder (`PersistentBodyguards.asi` and the `PersistentBodyguards` folder) into your
    layer's `mods` folder, next to `ViceHook.dll`.
 3. Start the game. A small banner shows top left when the mod has loaded.

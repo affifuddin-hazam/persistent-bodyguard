@@ -139,7 +139,23 @@ const OPTIONAL: [&str; 29] = [
 /// The labels the game's aim menu shows on a guard, by row, and the words they read: GREET / TAUNT, and DEFUSE / WARN
 /// once the guard holds a weapon (2026-12-16 in game). Each name that exists and reads one of its row's words is
 /// renamed while you aim at a guard (INTERACT_TAUNT and INTERACT_INSULT both read "Taunt"; the menu uses the second).
-const FIRST_ROW: ([&str; 2], [&str; 2]) = (["INTERACT_GREET", "INTERACT_DEFUSE"], ["greet", "defuse"]);
+// GOODBYE: the first row once you greeted someone (2026-12-17, a guard read "Goodbye"); its label name is not known, so
+// the likely ones are looked up and those that read Goodbye / Bye / Farewell are renamed too (logged at start).
+const FIRST_ROW: ([&str; 10], [&str; 5]) = (
+    [
+        "INTERACT_GREET",
+        "INTERACT_DEFUSE",
+        "INTERACT_GOODBYE",
+        "INTERACT_GOOD_BYE",
+        "INTERACT_BYE",
+        "INTERACT_FAREWELL",
+        "INTERACT_SAY_GOODBYE",
+        "INTERACT_LEAVE",
+        "INTERACT_GREET_GOODBYE",
+        "INTERACT_GREET_BYE",
+    ],
+    ["greet", "defuse", "goodbye", "bye", "farewell"],
+);
 const SECOND_ROW: ([&str; 6], [&str; 2]) = (
     ["INTERACT_TAUNT", "INTERACT_INSULT", "INTERACT_WARN", "INTERACT_WARNING", "INTERACT_WARN_OFF", "INTERACT_WARN_AWAY"],
     ["taunt", "warn"],
@@ -352,6 +368,10 @@ struct Mods {
     hot_keys: [bool; 7],
     /// The bodyguard order keys were down last frame.
     guard_keys: [bool; 4],
+    /// Friendly fire off: the guard you aim at, made unhurtable, and when you last aimed at it.
+    shielded: Option<(Guid, Instant)>,
+    /// The last person the aim menu was on (for the log).
+    last_target: Option<Guid>,
     /// The TAKEDOWN key was down last frame.
     takedown_key: bool,
     /// The MARK key was down last frame.
@@ -518,7 +538,59 @@ impl Mods {
         }
     }
 
+    /// Logs the model of each new person the game's aim menu is on (2026-12-17: which model Jason / Lucia have as a
+    /// companion), with whether they count as a partner or on your side.
+    fn log_new_target(&mut self, ped: Guid) {
+        if !natives::has(natives::GET_PLAYER_INTERACTION_TARGET_ENTITY) {
+            return;
+        }
+        let mut seen = Guid::default();
+        let found: bool = native!(natives::GET_PLAYER_INTERACTION_TARGET_ENTITY, 0i32, &raw mut seen, false, false);
+        let target = found.then_some(seen).and_then(Guid::some);
+        if target == self.last_target {
+            return;
+        }
+        self.last_target = target;
+        if let Some(t) = target {
+            let model: u64 = native!(natives::GET_ENTITY_MODEL, t);
+            tracing::info!(
+                model = format_args!("{model:#018x}"),
+                partner = people::is_partner(t),
+                my_side = on_my_side(t, ped),
+                "persistent bodyguards: aim target"
+            );
+        }
+    }
+
+    /// Friendly fire off: a guard you aim at can't be hurt while you do, and for 1.5 s after (2026-12-17: with friendly
+    /// fire off, the aim assist locked on a guard and your shots still hurt it: the game's "not hurt by this group"
+    /// does not stop the player's own shots).
+    fn shield(&mut self, ped: Guid, target: Option<Guid>, right_mouse: bool) {
+        let now = Instant::now();
+        let options = self.guards.options();
+        let aimed = target.or_else(|| if right_mouse || menu::pad_aim() { aimed_entity(ped) } else { None });
+        let guard = aimed.filter(|t| !options.friendly_fire && self.guards.state(*t).is_some());
+        if let Some((old, since)) = self.shielded {
+            if guard == Some(old) {
+                self.shielded = Some((old, now));
+                return;
+            }
+            if now - since < std::time::Duration::from_millis(1500) && guard.is_none() {
+                return;
+            }
+            if !options.godmode && exists(old) {
+                let () = native!(natives::SET_ENTITY_INVINCIBLE, old, false);
+            }
+            self.shielded = None;
+        }
+        if let Some(g) = guard {
+            let () = native!(natives::SET_ENTITY_INVINCIBLE, g, true);
+            self.shielded = Some((g, now));
+        }
+    }
+
     fn guard_aim(&mut self, ped: Guid) {
+        self.log_new_target(ped);
         let mut words = None;
         // SAFETY: a plain key-state query.
         let right_mouse = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x02) } as u16 & 0x8000 != 0;
@@ -537,6 +609,7 @@ impl Mods {
         } else {
             None
         };
+        self.shield(ped, target, right_mouse);
         if self.guards.any()
             && let Some(hit) = target
             && let Some((staying, armed, away)) = self.guards.state(hit)
@@ -561,6 +634,7 @@ impl Mods {
             && native!(natives::IS_ENTITY_A_PED, hit)
             && !people::down(hit)
             && !people::is_partner(hit)
+            && !on_my_side(hit, ped)
         {
             let player: bool = native!(natives::IS_PED_A_PLAYER, hit);
             if !player {
@@ -575,13 +649,16 @@ impl Mods {
                 }
             }
         }
-        // MARK (2026-12-16): aiming at someone (not a guard, not a player, not down), O marks or unmarks them.
+        // MARK (2026-12-16): aiming at someone (not a guard, not a player, not down, not on your side), with guards
+        // hired, O marks or unmarks them (2026-12-17: MARK showed with no guards, and on Jason along as a companion).
         if words.is_none()
+            && self.guards.any()
             && let Some(hit) = target
             && hit != ped
             && native!(natives::IS_ENTITY_A_PED, hit)
             && !people::down(hit)
             && !people::is_partner(hit)
+            && !on_my_side(hit, ped)
             && !native!(natives::IS_PED_A_PLAYER, hit)
         {
             mark = Some(self.guards.is_marked(hit));
@@ -913,3 +990,9 @@ fn flight(pushed: [f32; 3], (pitch, yaw): (f32, f32), far: f32) -> Vec3 {
     )
 }
 
+/// Whether `p` is in your own relationship group (a companion along with you, such as Jason or Lucia in a mission).
+fn on_my_side(p: Guid, me: Guid) -> bool {
+    let mine: u32 = native!(natives::GET_PED_RELATIONSHIP_GROUP_HASH, me);
+    let theirs: u32 = native!(natives::GET_PED_RELATIONSHIP_GROUP_HASH, p);
+    mine != 0 && mine == theirs
+}
