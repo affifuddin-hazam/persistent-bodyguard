@@ -106,6 +106,41 @@ fn friendly_fire() -> bool {
 /// The menu's weapon (0: none), for [`arm`].
 static CHOSEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Guards with their own weapon from the LOADOUT list (2026-12-21): ped -> weapon (0: its weapon set only). The others
+/// follow the menu's Weapon row.
+static OWN: std::sync::Mutex<Vec<(Guid, u32)>> = std::sync::Mutex::new(Vec::new());
+
+fn own_weapon(p: Guid) -> Option<u32> {
+    OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(q, _)| *q == p).map(|(_, w)| *w)
+}
+
+fn set_own(p: Guid, own: Option<u32>) {
+    let mut all = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(q, _)| *q != p);
+    if let Some(w) = own {
+        all.push((p, w));
+    }
+}
+
+/// The weapon `p` is handed: its own, else the menu's (0: none).
+fn chosen_for(p: Guid) -> u32 {
+    own_weapon(p).unwrap_or_else(|| CHOSEN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The weapon sets offered by the LOADOUT list, by name (WEAPON_SETS' order).
+pub(super) const WEAPON_SET_NAMES: [&str; 4] = ["Basic", "Gunslinger", "Heavy", "Stealth"];
+
+/// A pick in a guard's LOADOUT list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Loadout {
+    /// The menu's Weapon row, as every guard.
+    Default,
+    /// One of the game's weapon sets (index in WEAPON_SETS), no other weapon handed.
+    Set(usize),
+    /// This weapon.
+    Weapon(u32),
+}
+
 /// The menu's guard options (2026-12-16, GitHub issue #1): the weapon every guard is handed (0: the loadout only),
 /// and godmode. Saved in `PersistentBodyguards\options.txt`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -213,6 +248,17 @@ struct Post {
     at: Vec3,
     heading: f32,
     weapons: usize,
+    /// Its own weapon from the LOADOUT list (2026-12-21); None: the menu's Weapon row.
+    own: Option<u32>,
+}
+
+/// An own weapon as saved: `-` for none, else hex.
+fn own_text(own: Option<u32>) -> String {
+    own.map_or_else(|| "-".into(), |w| format!("{w:#010x}"))
+}
+
+fn own_parse(w: Option<&&str>) -> Option<u32> {
+    w.filter(|x| **x != "-").and_then(|x| u32::from_str_radix(x.trim_start_matches("0x"), 16).ok())
 }
 
 fn posts_file() -> std::path::PathBuf {
@@ -231,6 +277,7 @@ fn load_posts() -> Vec<Post> {
                 at: Vec3::new(f(1)?, f(2)?, f(3)?),
                 heading: f(4)?,
                 weapons: w.get(5).and_then(|x| x.parse().ok()).unwrap_or(1),
+                own: own_parse(w.get(6)),
             })
         })
         .collect()
@@ -239,7 +286,9 @@ fn load_posts() -> Vec<Post> {
 fn save_posts(posts: &[Post]) {
     let text: String = posts
         .iter()
-        .map(|p| format!("{:#018x} {:.2} {:.2} {:.2} {:.3} {}\n", p.model, p.at.x, p.at.y, p.at.z, p.heading, p.weapons))
+        .map(|p| {
+            format!("{:#018x} {:.2} {:.2} {:.2} {:.3} {} {}\n", p.model, p.at.x, p.at.y, p.at.z, p.heading, p.weapons, own_text(p.own))
+        })
         .collect();
     let path = posts_file();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
@@ -427,7 +476,7 @@ fn arm(p: Guid, armed: bool) {
         let best: u32 = native!(natives::GET_BEST_PED_WEAPON, p, false, false);
         // GET_BEST_PED_WEAPON says 0 for our guards (2026-12-09 log): the first gun it has, rifles first.
         // The menu's weapon first, when the guard has it (2026-12-16).
-        let chosen = CHOSEN.load(std::sync::atomic::Ordering::Relaxed);
+        let chosen = chosen_for(p);
         let has_chosen: bool = chosen != 0 && native!(natives::HAS_PED_WEAPON, p, chosen, 0i32, false);
         if has_chosen {
             chosen
@@ -541,6 +590,106 @@ pub(super) struct Guards {
     /// The menu's guard options (weapon, godmode), and when they are next applied.
     options: Option<Options>,
     next_options: Option<Instant>,
+    /// A car order one guard is carrying out (2026-12-21): the guard, and the errand.
+    errand: Option<(Guid, Errand)>,
+    /// FOLLOW ME IN THIS CAR: the car, and the one guard who drives it after you (v4: the rest stay with you).
+    chosen_car: Option<Guid>,
+    chosen_driver: Option<Guid>,
+    /// A small blue dot on the map and minimap for each guard (2026-12-21): guard, ViceHook's marker id (0: none made).
+    dots: Vec<(Guid, i32)>,
+    /// The DRIVE ME driver is back in your group (you got in): the regroup keeps it there.
+    driver_rejoined: bool,
+}
+
+/// ViceHook's VH_MARKER_FRIENDLY: BLIP_STYLE_FRIENDLY, a small blue dot (seen drawn on map and minimap).
+const DOT_STYLE: u32 = 0xFAAB_68A9;
+
+/// A car order from the ORDERS list on a car you aim at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CarOrder {
+    /// Take it (the driver pulled out), bring it to you if you are far, park, get out, the driver's door left open.
+    Steal,
+    /// Take the wheel; once you are in, drive to the waypoint, careful.
+    DriveMe,
+    /// Guards your car has no seat for ride in this one after you.
+    Follow,
+    /// The follow car's driver gets out and follows you on foot again.
+    Release,
+}
+
+/// An order to the guard driving you (the DRIVER list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DriverOrder {
+    Faster,
+    Slower,
+    Stop,
+    Go,
+    NewWaypoint,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Errand {
+    /// Getting to the car's wheel (`then`: what to do once there), since when, last told when, driver told out.
+    /// `pulled`: the driver told out, and whether it was sent running yet (once out: a flee given in the car drives off).
+    Board { car: Guid, then: CarOrder, since: Instant, told: Option<Instant>, pulled: Option<(Guid, bool)> },
+    /// Bringing the car to you: last told when, since when.
+    Bring { car: Guid, told: Option<Instant>, since: Instant },
+    /// Stopped beside you: getting out once the car is still (since when).
+    Park { car: Guid, since: Instant },
+    /// Waiting for you to get in, or driving you: where to (None: no waypoint yet), the speed step, stopped, last told.
+    /// `boarding`: since when it waits for the other guards to get in (v2: it drove off without them).
+    Drive { car: Guid, to: Option<Vec3>, step: usize, stopped: bool, told: Option<Instant>, rode: bool, boarding: Option<Instant> },
+}
+
+impl Errand {
+    fn car(&self) -> Guid {
+        match *self {
+            Errand::Board { car, .. } | Errand::Bring { car, .. } | Errand::Park { car, .. } | Errand::Drive { car, .. } => car,
+        }
+    }
+}
+
+/// The driver's seat (as GTA V; the player's own seat read -1 in game, `driver_seat` log).
+const DRIVER_SEAT: i32 = -1;
+/// Driving you: speed steps (m/s), starting at the second; careful style (GTA V's "normal": stops at lights).
+const SPEEDS: [f32; 5] = [8.0, 13.0, 18.0, 25.0, 34.0];
+const CAREFUL: i32 = 786_603;
+/// TASK_ENTER_VEHICLE's flags: 0, walking to the door (2026-12-21: 8, GTA V's JackAnyone, put the guard straight in
+/// the seat from 6 m in VI). The driver is made to get out and run once the guard is at the door.
+const WALK_IN: i32 = 0;
+
+fn waypoint() -> Option<Vec3> {
+    if !natives::has(natives::IS_WAYPOINT_ACTIVE) || !natives::has(natives::GET_WAYPOINT_COORDS) {
+        return None;
+    }
+    let set: bool = native!(natives::IS_WAYPOINT_ACTIVE);
+    let to: Vec3 = native!(natives::GET_WAYPOINT_COORDS);
+    (set && to.finite()).then_some(to)
+}
+
+pub(super) fn on_bike(p: Guid) -> bool {
+    natives::has(natives::IS_PED_ON_ANY_BIKE) && native!(natives::IS_PED_ON_ANY_BIKE, p)
+}
+
+/// The first free passenger seat of `car` (0, the front one, first).
+pub(super) fn passenger_seat(car: Guid) -> i32 {
+    free_seat(car, &[]).unwrap_or(0)
+}
+
+fn flat(a: Vec3, b: Vec3) -> f32 {
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+fn driver_of(car: Guid) -> Option<Guid> {
+    if !natives::has(natives::GET_PED_IN_VEHICLE_SEAT) {
+        return None;
+    }
+    let d: Guid = native!(natives::GET_PED_IN_VEHICLE_SEAT, car, DRIVER_SEAT);
+    d.some().filter(|d| exists(*d))
+}
+
+fn drive_to(g: Guid, car: Guid, to: Vec3, pace: f32, stop: f32) {
+    let () = native!(natives::TASK_VEHICLE_DRIVE_TO_COORD, g, car, to, pace, 1i32, 0u32, CAREFUL, stop, -1.0f32);
 }
 
 /// A saved bodyguard: its model and weapon set, and the ped it is this run (with the game process it was made in).
@@ -550,6 +699,8 @@ struct Member {
     weapons: usize,
     pid: u32,
     ped: Guid,
+    /// Its own weapon from the LOADOUT list (2026-12-21); None: the menu's Weapon row.
+    own: Option<u32>,
 }
 
 fn roster_file() -> std::path::PathBuf {
@@ -568,6 +719,7 @@ fn load_roster() -> Vec<Member> {
                 weapons: w.get(1)?.parse().ok()?,
                 pid: w.get(2).and_then(|x| x.parse().ok()).unwrap_or(0),
                 ped: Guid { low: hex(3).unwrap_or(0), high: hex(4).unwrap_or(0) },
+                own: own_parse(w.get(5)),
             })
         })
         .collect()
@@ -576,7 +728,7 @@ fn load_roster() -> Vec<Member> {
 fn save_roster(roster: &[Member]) {
     let text: String = roster
         .iter()
-        .map(|m| format!("{:#018x} {} {} {:016x} {:016x}\n", m.model, m.weapons, m.pid, m.ped.low, m.ped.high))
+        .map(|m| format!("{:#018x} {} {} {:016x} {:016x} {}\n", m.model, m.weapons, m.pid, m.ped.low, m.ped.high, own_text(m.own)))
         .collect();
     let path = roster_file();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
@@ -949,7 +1101,7 @@ impl Guards {
         }
         let guard = self.make_follower(model, me, weapon_set, slot)?;
         let roster = self.roster.get_or_insert_with(load_roster);
-        roster.push(Member { model, weapons: weapon_set, pid: std::process::id(), ped: guard });
+        roster.push(Member { model, weapons: weapon_set, pid: std::process::id(), ped: guard, own: None });
         save_roster(roster);
         Ok(format!("Guard hired ({} of {MOST_GUARDS})", slot + 1))
     }
@@ -1006,12 +1158,14 @@ impl Guards {
             if m.pid == pid && model == m.model && !down(m.ped) {
                 tracing::info!(at = i, "mod menu: bodyguard taken back");
                 self.enlist(m.ped, me, m.weapons, false);
+                set_own(m.ped, m.own);
                 continue;
             }
             let slot = self.list.iter().filter(|g| g.post.is_none()).count();
             match self.make_follower(m.model, me, m.weapons, slot) {
                 Ok(ped) => {
                     tracing::info!(at = i, "mod menu: bodyguard made again");
+                    set_own(ped, m.own);
                     new[i] = Member { pid, ped, ..*m };
                     changed = true;
                 }
@@ -1083,6 +1237,7 @@ impl Guards {
         let () = native!(natives::SET_ENTITY_MAX_HEALTH, guard, GUARD_HEALTH);
         let () = native!(natives::SET_ENTITY_HEALTH, guard, GUARD_HEALTH, Guid::default(), false, 0i32);
         give_weapon_set(guard, post.weapons);
+        set_own(guard, post.own);
         let () = native!(natives::SET_ENTITY_HEADING, guard, post.heading);
         stand_guard(guard, true);
         let mut g = Guard::new(guard);
@@ -1100,7 +1255,7 @@ impl Guards {
         if posts.iter().any(|p| p.at.far(at) < 1.5) {
             return Err("There is a post right here already".into());
         }
-        posts.push(Post { model, at, heading, weapons });
+        posts.push(Post { model, at, heading, weapons, own: None });
         let (i, post, n) = (posts.len() - 1, posts[posts.len() - 1], posts.len());
         save_posts(posts);
         self.man_post(i, post, me);
@@ -1390,6 +1545,29 @@ impl Guards {
                     let () = native!(natives::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP, g.ped, false, theirs);
                 }
             }
+            // 2026-12-21 (still fighting each other, groups friendly): a fight either way is stopped at once, logged with
+            // who started it.
+            for g in self.list.iter_mut().filter(|g| g.dead_at.is_none()) {
+                let guard_on_partner = in_combat(g.ped, a);
+                let partner_on_guard = in_combat(a, g.ped);
+                if guard_on_partner || partner_on_guard {
+                    let gs_now: u32 = native!(natives::GET_PED_RELATIONSHIP_GROUP_HASH, g.ped);
+                    tracing::info!(
+                        guard_on_partner,
+                        partner_on_guard,
+                        partner_side = format_args!("{theirs:#010x}"),
+                        guard_side = format_args!("{gs_now:#010x}"),
+                        "mod menu: bodyguard and your partner fighting: stopped"
+                    );
+                    if guard_on_partner {
+                        let () = native!(natives::CLEAR_PED_TASKS, g.ped, false, false);
+                        (g.target, g.chasing, g.pace) = (None, false, 0);
+                    }
+                    if partner_on_guard {
+                        let () = native!(natives::CLEAR_PED_TASKS, a, false, false);
+                    }
+                }
+            }
             self.foes.retain(|(f, _)| *f != a);
             self.marked.retain(|m| *m != a);
             for g in self.list.iter_mut().filter(|g| g.target == Some(a)) {
@@ -1518,6 +1696,64 @@ impl Guards {
         if key == 0 { "Guard weapon: default".into() } else { format!("Guard weapon: {name}") }
     }
 
+    /// What guard `ped` carries now, for its LOADOUT list: (its weapon set, its own weapon).
+    pub(super) fn loadout(&mut self, ped: Guid) -> Option<(usize, Option<u32>)> {
+        let g = self.list.iter().find(|g| g.ped == ped)?;
+        let set = match g.post {
+            Some(i) => self.posts.get_or_insert_with(load_posts).get(i).map_or(0, |p| p.weapons),
+            None => self.roster.get_or_insert_with(load_roster).iter().find(|m| m.ped == ped).map_or(0, |m| m.weapons),
+        };
+        Some((set, own_weapon(ped)))
+    }
+
+    /// A pick in guard `ped`'s LOADOUT list (2026-12-21): given now, saved with the guard (its roster line, or its
+    /// post's), so it carries it after a reload or a restart.
+    pub(super) fn set_loadout(&mut self, ped: Guid, pick: Loadout, name: &str) -> String {
+        let Some(at) = self.list.iter().position(|g| g.ped == ped && g.dead_at.is_none()) else {
+            return "Not your bodyguard".into();
+        };
+        let own = match pick {
+            Loadout::Default => None,
+            Loadout::Set(_) => Some(0),
+            Loadout::Weapon(key) => Some(key),
+        };
+        set_own(ped, own);
+        if let Loadout::Set(i) = pick {
+            give_weapon_set(ped, i);
+        }
+        let post = self.list[at].post;
+        self.list[at].given = 0;
+        self.next_options = None;
+        match post {
+            Some(i) => {
+                let posts = self.posts.get_or_insert_with(load_posts);
+                if let Some(p) = posts.get_mut(i) {
+                    p.own = own;
+                    if let Loadout::Set(s) = pick {
+                        p.weapons = s;
+                    }
+                    save_posts(posts);
+                }
+            }
+            None => {
+                let roster = self.roster.get_or_insert_with(load_roster);
+                if let Some(m) = roster.iter_mut().find(|m| m.ped == ped) {
+                    m.own = own;
+                    if let Loadout::Set(s) = pick {
+                        m.weapons = s;
+                    }
+                    save_roster(roster);
+                }
+            }
+        }
+        let g = &self.list[at];
+        if g.armed {
+            arm(g.ped, true);
+        }
+        tracing::info!(?pick, name, posted = post.is_some(), "persistent bodyguards: guard loadout");
+        format!("Guard loadout: {name}")
+    }
+
     /// The menu's Godmode row: on or off for every guard.
     pub(super) fn toggle_godmode(&mut self) -> String {
         let mut o = self.options();
@@ -1550,16 +1786,16 @@ impl Guards {
             if o.godmode {
                 let () = native!(natives::SET_ENTITY_INVINCIBLE, g.ped, true);
             }
-            if o.weapon == 0 || g.given == o.weapon {
+            let want = own_weapon(g.ped).unwrap_or(o.weapon);
+            if want == 0 || g.given == want {
                 continue;
             }
-            g.given = o.weapon;
-            let had: bool = native!(natives::HAS_PED_WEAPON, g.ped, o.weapon, 0i32, false);
-            let got = had
-                || give.is_some_and(|give| give(vh::Entity { a: g.ped.low, b: g.ped.high }, o.weapon) != 0);
-            tracing::info!(weapon = format_args!("{:#010x}", o.weapon), had, got, can = give.is_some(), "persistent bodyguards: weapon handed");
+            g.given = want;
+            let had: bool = native!(natives::HAS_PED_WEAPON, g.ped, want, 0i32, false);
+            let got = had || give.is_some_and(|give| give(vh::Entity { a: g.ped.low, b: g.ped.high }, want) != 0);
+            tracing::info!(weapon = format_args!("{want:#010x}"), had, got, can = give.is_some(), "persistent bodyguards: weapon handed");
             if got && g.armed {
-                let () = native!(natives::SET_CURRENT_PED_WEAPON, g.ped, o.weapon, true, 0i32, false, false, 0i32);
+                let () = native!(natives::SET_CURRENT_PED_WEAPON, g.ped, want, true, 0i32, false, false, 0i32);
             }
         }
     }
@@ -1569,6 +1805,7 @@ impl Guards {
         if self.next.is_some_and(|t| now < t) {
             return;
         }
+        self.mind_dots();
         // The menu's options first: friendly fire decides how guards made this tick are set up.
         self.options();
         let here = coords(me);
@@ -1614,11 +1851,15 @@ impl Guards {
         if self.next_regroup.is_none_or(|t| now >= t) {
             self.next_regroup = Some(now + Duration::from_secs(2));
             let peds: Vec<(Guid, bool)> = self.list.iter().filter(|g| g.dead_at.is_none()).map(|g| (g.ped, g.stay)).collect();
+            // A guard on a car order or driving the follow car stays out of your group (2026-12-21: group members get
+            // out of a car when you, their leader, are on foot: the DRIVE ME guard left the wheel 2 s after).
+            let errand_guard = self.errand.map(|(p, _)| p).filter(|_| !self.driver_rejoined);
+            let away_from_group = [errand_guard, self.chosen_driver];
             for (p, stays) in peds {
                 make_ours(p, my_side, guard_side);
                 if self.foes.is_empty() {
                     harden(p);
-                    if !self.stay && !stays {
+                    if !self.stay && !stays && !away_from_group.contains(&Some(p)) {
                         self.join(p, me);
                     }
                 }
@@ -1662,8 +1903,21 @@ impl Guards {
             tracing::info!(driver_seat, "mod menu: bodyguards: the driver's seat number");
             self.logged_driver_seat = Some(driver_seat);
         }
+        let busy = self.errand.map(|(p, _)| p);
+        // FOLLOW ME IN THIS CAR (v2, 2026-12-21): your guards get into the chosen car and follow you in it, on foot or
+        // driving; you getting into it yourself ends it (they ride with you as usual).
+        let driver_ok = self.chosen_driver.is_some_and(|d| self.list.iter().any(|g| g.ped == d && g.dead_at.is_none()) && exists(d) && !down(d));
+        if self.chosen_car.is_some() && (self.chosen_car.is_some_and(|c| !exists(c) || car == Some(c)) || !driver_ok) {
+            tracing::info!(gone = self.chosen_car.is_some_and(|c| !exists(c)), driver_ok, "persistent bodyguards: follow car: over");
+            self.chosen_car = None;
+            self.chosen_driver = None;
+        }
+        let chosen_car = self.chosen_car;
+        let chosen_driver = self.chosen_driver;
+        let chosen = false;
+        let mut chosen_claimed: Vec<i32> = Vec::new();
         for (slot, g) in self.list.iter_mut().enumerate() {
-            if g.dead_at.is_some() {
+            if g.dead_at.is_some() || Some(g.ped) == busy {
                 continue;
             }
             let stay = all_stay || g.stay;
@@ -1709,6 +1963,15 @@ impl Guards {
             if g.target.is_some_and(|t| !foe_list.contains(&t)) {
                 g.target = None;
                 g.chasing = false;
+            }
+            // The follow car's driver (it keeps following through fights).
+            if let Some(c) = chosen_car
+                && Some(g.ped) == chosen_driver
+            {
+                if follow_in(g, c, me, car, now, &mut chosen_claimed) {
+                    g.last_distance = distance;
+                    continue;
+                }
             }
             // Ride with you: a moment for the group to walk in, then seated.
             match car.filter(|_| !stay) {
@@ -1786,7 +2049,7 @@ impl Guards {
                     }
                 }
                 // Your car is full: the guard takes the second car (driver first, then its passengers).
-                Some(v) if SECOND_CAR && theirs.is_none() && g.target.is_none() && free_seat(v, &claimed).is_none() => {
+                Some(v) if (SECOND_CAR || chosen) && theirs.is_none() && g.target.is_none() && free_seat(v, &claimed).is_none() => {
                     if convoy.is_none() {
                         convoy = nearby_car(at, v);
                         tracing::info!(found = convoy.is_some(), "mod menu: bodyguards: your car is full: a second car");
@@ -1882,7 +2145,8 @@ impl Guards {
                         let shooting: bool = native!(natives::IS_PED_SHOOTING, g.ped);
                         let quiet = Guard::since(g.tasked, now) >= Duration::from_secs(6) && !shooting && !in_combat(g.ped, best);
                         let gap = at.far(coords(best));
-                        if marked.contains(&best) && theirs.is_some() {
+                        // v3 (2026-12-21): a guard in the follow car got a fight there and drove off with it: out first.
+                        if (marked.contains(&best) || (theirs.is_some() && theirs == chosen_car)) && theirs.is_some() {
                             // Never fought from a vehicle (it drives off): out first.
                             if lost || Guard::since(g.tasked, now) > Duration::from_secs(3) {
                                 let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, g.ped, 0i32, 0i32);
@@ -1962,7 +2226,511 @@ impl Guards {
             g.last_distance = distance;
         }
         self.convoy = convoy;
+        if self.chosen_car.is_some_and(|c| !exists(c)) {
+            self.chosen_car = None;
+        }
+        self.mind_errand(me, now);
     }
+
+    /// Each guard alive has its dot on the map (ViceHook moves it with the guard); a guard gone loses it.
+    fn mind_dots(&mut self) {
+        let Some(h) = vh::get() else { return };
+        let (Some(add), Some(remove)) = (h.marker_add, h.marker_remove) else { return };
+        let live: Vec<Guid> = self.list.iter().filter(|g| g.dead_at.is_none() && exists(g.ped)).map(|g| g.ped).collect();
+        self.dots.retain(|(p, id)| {
+            let keep = live.contains(p);
+            if !keep && *id != 0 {
+                remove(*id);
+            }
+            keep
+        });
+        for p in live {
+            if !self.dots.iter().any(|(q, _)| *q == p) {
+                let id = add(vh::Entity { a: p.low, b: p.high }, DOT_STYLE).max(0);
+                tracing::info!(id, "persistent bodyguards: guard dot on the map");
+                self.dots.push((p, id));
+            }
+        }
+    }
+
+    /// A car order from the ORDERS list on `car` (2026-12-21).
+    pub(super) fn car_order(&mut self, car: Guid, order: CarOrder, me: Guid) -> String {
+        if order == CarOrder::Release {
+            let d = self.chosen_driver.take();
+            self.chosen_car = None;
+            if let Some(d) = d {
+                if vehicle(d).is_some() {
+                    let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, d, 0i32, 0i32);
+                }
+                if let Some(g) = self.list.iter_mut().find(|g| g.ped == d) {
+                    (g.pace, g.tasked, g.enter_told, g.ride) = (0, None, None, None);
+                }
+            }
+            tracing::info!("persistent bodyguards: car order: follow car released");
+            return "Guard getting out".into();
+        }
+        // FOLLOW ME IN THIS CAR on a car someone drives (2026-12-21: the guard was put in its seat and the driver
+        // popped out): the guard gets the wheel as STEAL IT does first, then follows.
+        if order == CarOrder::Follow && driver_of(car).is_some_and(|d| d != me && !self.is_guard(d)) {
+            self.chosen_car = None;
+            self.chosen_driver = None;
+            return self.board_for(car, order, me, "Guard taking that car, then following you");
+        }
+        if order == CarOrder::Follow {
+            let () = native!(natives::SET_ENTITY_AS_MISSION_ENTITY, car, true, true);
+            self.chosen_car = Some(car);
+            tracing::info!("persistent bodyguards: car order: follow in this car");
+            let at = coords(car);
+            let Some(d) = self
+                .list
+                .iter_mut()
+                .filter(|g| g.dead_at.is_none() && g.post.is_none())
+                .min_by(|a, b| coords(a.ped).far(at).total_cmp(&coords(b.ped).far(at)))
+            else {
+                self.chosen_car = None;
+                return "No free guard for that".into();
+            };
+            (d.enter_told, d.target, d.pace) = (None, None, 0);
+            let () = native!(natives::CLEAR_PED_TASKS, d.ped, false, false);
+            let () = native!(natives::REMOVE_PED_FROM_GROUP, d.ped);
+            self.chosen_driver = Some(d.ped);
+            return "A guard will follow you in this car".into();
+        }
+        let words = match order {
+            CarOrder::Steal => "Guard taking that car",
+            _ => "Guard taking the wheel. Get in",
+        };
+        self.board_for(car, order, me, words)
+    }
+
+    /// The nearest free guard (the follow car's own driver for that car) is sent to `car`'s wheel for `order`.
+    fn board_for(&mut self, car: Guid, order: CarOrder, me: Guid, words: &str) -> String {
+        let at = coords(car);
+        // The follow car's own driver drives you (it is no longer the follow car).
+        let follow_driver = if self.chosen_car == Some(car) {
+            self.chosen_car = None;
+            self.chosen_driver.take()
+        } else {
+            None
+        };
+        let Some(g) = follow_driver.or_else(|| {
+            self.list
+                .iter()
+                .filter(|g| g.dead_at.is_none() && g.post.is_none() && g.target.is_none())
+                .min_by(|a, b| coords(a.ped).far(at).total_cmp(&coords(b.ped).far(at)))
+                .map(|g| g.ped)
+        }) else {
+            return "No free guard for that".into();
+        };
+        if let Some((old, _)) = self.errand.take() {
+            let () = native!(natives::CLEAR_PED_TASKS, old, false, false);
+        }
+        let () = native!(natives::SET_ENTITY_AS_MISSION_ENTITY, car, true, true);
+        // Out of your group while on the order (it rejoins after: end_errand).
+        let () = native!(natives::REMOVE_PED_FROM_GROUP, g);
+        // Unlocked (1, as GTA V), so the guard isn't stuck at a locked door.
+        if natives::has(natives::SET_VEHICLE_DOORS_LOCKED) {
+            let () = native!(natives::SET_VEHICLE_DOORS_LOCKED, car, 1i32);
+        }
+        let () = native!(natives::CLEAR_PED_TASKS, g, false, false);
+        self.errand = Some((g, Errand::Board { car, then: order, since: Instant::now(), told: None, pulled: None }));
+        tracing::info!(?order, distance = coords(g).far(at), you = coords(me).far(at), "persistent bodyguards: car order");
+        words.into()
+    }
+
+    /// The DRIVE ME driver back in your group (you are getting in: as its leader you get in as a friend).
+    pub(super) fn rejoin_driver(&mut self, me: Guid) {
+        if let Some((g, Errand::Drive { .. })) = self.errand {
+            self.join(g, me);
+            self.driver_rejoined = true;
+            tracing::info!("persistent bodyguards: car order: driver back in your group");
+        }
+        // Getting into the follow car: it is over, its driver yours again (out of your group it fought you too).
+        if let Some(d) = self.chosen_driver
+            && let Some(c) = self.chosen_car
+            && coords(me).far(coords(c)) < 8.0
+        {
+            self.chosen_car = None;
+            self.chosen_driver = None;
+            self.join(d, me);
+            tracing::info!("persistent bodyguards: follow car: you're getting in: its driver back in your group");
+        }
+    }
+
+    /// The car a guard waits at the wheel of for you to get in (DRIVE ME), when you are on foot within 8 m of it.
+    pub(super) fn waiting_for_you(&self, me: Guid) -> Option<Guid> {
+        if vehicle(me).is_some() {
+            return None;
+        }
+        if let Some((g, Errand::Drive { car, rode: false, .. })) = self.errand {
+            return (vehicle(g) == Some(car) && coords(me).far(coords(car)) < 8.0).then_some(car);
+        }
+        // The follow car with its driver at the wheel, too.
+        let (c, d) = (self.chosen_car?, self.chosen_driver?);
+        (vehicle(d) == Some(c) && coords(me).far(coords(c)) < 8.0).then_some(c)
+    }
+
+    /// Whether the follow car's driver is on a bike (GET OFF then).
+    pub(super) fn follow_on_bike(&self) -> bool {
+        self.chosen_driver.is_some_and(on_bike)
+    }
+
+    /// Whether `car` is the follow car (its ORDERS list offers GET OUT).
+    pub(super) fn is_follow_car(&self, car: Guid) -> bool {
+        self.chosen_car == Some(car)
+    }
+
+    /// Whether a guard is driving the car you sit in (the DRIVER list is offered).
+    pub(super) fn driving_you(&self, me: Guid) -> bool {
+        matches!(self.errand, Some((_, Errand::Drive { car, .. })) if vehicle(me) == Some(car))
+    }
+
+    /// Whether the guard driving you is stopped (the list reads GO ON then).
+    pub(super) fn driver_stopped(&self) -> bool {
+        matches!(self.errand, Some((_, Errand::Drive { stopped: true, .. })))
+    }
+
+    /// An order from the DRIVER list.
+    pub(super) fn driver_order(&mut self, order: DriverOrder) -> String {
+        let Some((_, Errand::Drive { to, step, stopped, told, .. })) = self.errand.as_mut() else {
+            return "Nobody is driving you".into();
+        };
+        let words = match order {
+            DriverOrder::Faster => {
+                *step = (*step + 1).min(SPEEDS.len() - 1);
+                *stopped = false;
+                "Faster"
+            }
+            DriverOrder::Slower => {
+                *step = step.saturating_sub(1);
+                *stopped = false;
+                "Slower"
+            }
+            DriverOrder::Stop => {
+                *stopped = true;
+                "Stopping"
+            }
+            DriverOrder::Go => {
+                *stopped = false;
+                "Going on"
+            }
+            DriverOrder::NewWaypoint => match waypoint() {
+                Some(w) => {
+                    *to = Some(w);
+                    *stopped = false;
+                    "Heading to the waypoint"
+                }
+                None => "Set a waypoint on the map first",
+            },
+        };
+        // Told again on the next tick.
+        *told = None;
+        tracing::info!(?order, "persistent bodyguards: driver order");
+        words.into()
+    }
+
+    /// Every tick: the guard on a car order, a step at a time; it goes back to following when done or stuck.
+    fn mind_errand(&mut self, me: Guid, now: Instant) {
+        let Some((g, errand)) = self.errand else { return };
+        let car = errand.car();
+        let alive = exists(g) && !down(g) && self.list.iter().any(|x| x.ped == g && x.dead_at.is_none());
+        if !alive || !exists(car) {
+            tracing::info!(alive, car = exists(car), "persistent bodyguards: car order: dropped");
+            self.end_errand(g, me, None);
+            say_later("Car order dropped");
+            return;
+        }
+        let theirs = vehicle(g);
+        let mine = vehicle(me);
+        let at_wheel = theirs == Some(car) && driver_of(car) == Some(g);
+        match errand {
+            Errand::Board { then, since, told, pulled, .. } => {
+                // You took the wheel yourself before the guard got there: nothing left to do.
+                if mine == Some(car) && driver_of(car) == Some(me) {
+                    tracing::info!(?then, "persistent bodyguards: car order: you're at the wheel: dropped");
+                    self.end_errand(g, me, Some(car));
+                    say_later("You're driving");
+                    return;
+                }
+                // The pulled-out driver runs once out of the car.
+                if let Some((d, false)) = pulled
+                    && exists(d)
+                    && vehicle(d).is_none()
+                {
+                    let () = native!(natives::TASK_FLEE_PED, d, g, 0i32, 0i32);
+                    self.errand = Some((g, Errand::Board { car, then, since, told, pulled: Some((d, true)) }));
+                    return;
+                }
+                if at_wheel {
+                    tracing::info!(?then, secs = (now - since).as_secs(), "persistent bodyguards: car order: at the wheel");
+                    if then == CarOrder::Follow {
+                        self.errand = None;
+                        self.chosen_car = Some(car);
+                        self.chosen_driver = Some(g);
+                        if let Some(x) = self.list.iter_mut().find(|x| x.ped == g) {
+                            (x.pace, x.tasked, x.enter_told, x.ride) = (0, None, None, None);
+                        }
+                        say_later("Following you in this car");
+                        return;
+                    }
+                    self.errand = Some((g, match then {
+                        CarOrder::Steal => Errand::Bring { car, told: None, since: now },
+                        _ => Errand::Drive { car, to: None, step: 1, stopped: true, told: None, rode: false, boarding: None },
+                    }));
+                    if then == CarOrder::DriveMe {
+                        say_later("Get in. Set a waypoint and I'll drive");
+                    }
+                    return;
+                }
+                // STEAL IT with you near (v3): once the driver is out, the door is opened for you; nobody gets in.
+                let near = flat(coords(car), coords(me)) < 15.0;
+                let empty = driver_of(car).is_none_or(|d| d == g);
+                // v4: only a car someone was pulled out of; an empty (parked) car is got into the game's way (its door, or
+                // breaking in when locked), then the guard steps out beside you (Park, below).
+                if then == CarOrder::Steal && near && empty && pulled.is_some() {
+                    if theirs.is_none() {
+                        let () = native!(natives::CLEAR_PED_TASKS, g, false, false);
+                    }
+                    if natives::has(natives::SET_VEHICLE_DOOR_OPEN) {
+                        let () = native!(natives::SET_VEHICLE_DOOR_OPEN, car, 0i32, false, false);
+                    }
+                    tracing::info!(inside = theirs.is_some(), "persistent bodyguards: car order: you're near: door opened for you");
+                    self.end_errand(g, me, None);
+                    say_later("Your car");
+                    return;
+                }
+                if now - since > Duration::from_secs(45) {
+                    tracing::info!("persistent bodyguards: car order: could not get to the wheel");
+                    self.end_errand(g, me, None);
+                    say_later("The guard couldn't get to the wheel");
+                    return;
+                }
+                // Someone else at the wheel once the guard is at the door (or after 10 s): out, and running from it.
+                let at_door = coords(g).far(coords(car)) < 3.5;
+                if pulled.is_none()
+                    && (at_door || now - since > Duration::from_secs(10))
+                    && let Some(d) = driver_of(car).filter(|d| *d != g && *d != me)
+                {
+                    let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, d, 0i32, 0i32);
+                    tracing::info!(at_door, "persistent bodyguards: car order: the driver pulled out");
+                    self.errand = Some((g, Errand::Board { car, then, since, told, pulled: Some((d, false)) }));
+                    return;
+                }
+                if told.is_none_or(|t| now - t > Duration::from_secs(6)) {
+                    let () = native!(natives::TASK_ENTER_VEHICLE, g, car, 20000i32, DRIVER_SEAT, 2.0f32, WALK_IN);
+                    self.errand = Some((g, Errand::Board { car, then, since, told: Some(now), pulled }));
+                }
+            }
+            Errand::Bring { told, since, .. } => {
+                let gap = flat(coords(car), coords(me));
+                if gap < 15.0 || mine.is_some() {
+                    self.errand = Some((g, Errand::Park { car, since: now }));
+                    return;
+                }
+                if !at_wheel || now - since > Duration::from_secs(240) {
+                    tracing::info!(at_wheel, "persistent bodyguards: car order: bringing the car stopped");
+                    self.end_errand(g, me, None);
+                    return;
+                }
+                if told.is_none_or(|t| now - t > Duration::from_secs(3)) {
+                    drive_to(g, car, coords(me), SPEEDS[2], 8.0);
+                    self.errand = Some((g, Errand::Bring { car, told: Some(now), since }));
+                }
+            }
+            Errand::Park { since, .. } => {
+                if theirs.is_none() {
+                    if natives::has(natives::SET_VEHICLE_DOOR_OPEN) {
+                        let () = native!(natives::SET_VEHICLE_DOOR_OPEN, car, 0i32, false, false);
+                    }
+                    tracing::info!("persistent bodyguards: car order: car brought, door open");
+                    self.end_errand(g, me, None);
+                    say_later("Your car is here");
+                    return;
+                }
+                // Out once the car is still (or after 6 s).
+                if speed(car) < 0.6 || now - since > Duration::from_secs(6) {
+                    if now - since > Duration::from_secs(1) {
+                        let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, g, 0i32, 0i32);
+                    }
+                } else {
+                    drive_to(g, car, coords(car), 0.0, 50.0);
+                }
+            }
+            Errand::Drive { to, step, stopped, told, rode, boarding, .. } => {
+                let inside = mine == Some(car);
+                // Never a fight with you (2026-12-21: the driver fought you getting in).
+                if in_combat(g, me) {
+                    let () = native!(natives::CLEAR_PED_TASKS, g, false, false);
+                    self.join(g, me);
+                    self.driver_rejoined = true;
+                    tracing::info!(inside, "persistent bodyguards: car order: the driver was fighting you: stopped");
+                    return;
+                }
+                // In the car with you: in your group (riding as a friend).
+                if inside && !self.driver_rejoined {
+                    self.join(g, me);
+                    self.driver_rejoined = true;
+                }
+                // You got out after riding: the drive is over (the guard gets out with you, as usual).
+                if rode && !inside {
+                    tracing::info!("persistent bodyguards: car order: you got out: drive over");
+                    self.end_errand(g, me, Some(car));
+                    return;
+                }
+                if !at_wheel {
+                    tracing::info!("persistent bodyguards: car order: the driver left the wheel");
+                    self.end_errand(g, me, theirs);
+                    return;
+                }
+                let mut to = to;
+                let mut stopped = stopped;
+                let mut told = told;
+                // You're in: first the other guards with you get in (10 s at most), held still meanwhile.
+                let mut boarding = boarding;
+                // Off (2026-12-21, user: the previous way was better): the guards are not waited for.
+                let _ = boarding;
+                let mut rode = rode;
+                if let Some(since) = boarding {
+                    let waiting = self.list.iter().any(|x| {
+                        x.ped != g
+                            && x.dead_at.is_none()
+                            && x.post.is_none()
+                            && !x.stay
+                            && exists(x.ped)
+                            && vehicle(x.ped) != Some(car)
+                            && coords(x.ped).far(coords(car)) < 30.0
+                    });
+                    if waiting && now - since < Duration::from_secs(10) {
+                        if told.is_none_or(|t| now - t > Duration::from_secs(2)) {
+                            drive_to(g, car, coords(car), 0.0, 50.0);
+                            told = Some(now);
+                        }
+                        self.errand = Some((g, Errand::Drive { car, to, step, stopped, told, rode: true, boarding }));
+                        return;
+                    }
+                    tracing::info!(all_in = !waiting, secs = (now - since).as_secs(), "persistent bodyguards: car order: guards in, driving");
+                    boarding = None;
+                    rode = false;
+                }
+                if inside && !rode {
+                    // You're in: off to the waypoint (or waiting for one).
+                    to = waypoint();
+                    stopped = to.is_none();
+                    told = None;
+                    if to.is_none() {
+                        say_later("Set a waypoint, then DRIVER > NEW WAYPOINT");
+                    }
+                }
+                if let Some(dest) = to
+                    && !stopped
+                    && flat(coords(car), dest) < 25.0
+                {
+                    tracing::info!("persistent bodyguards: car order: at the waypoint");
+                    say_later("We're here");
+                    stopped = true;
+                    told = None;
+                }
+                // Waiting for you: a drive task holding it where it is (2026-12-21: idle at the wheel, the game pulled the
+                // guard out for you; the follow car's driver, always on a drive task, let you in as a passenger).
+                if !inside && told.is_none_or(|t| now - t > Duration::from_secs(2)) {
+                    drive_to(g, car, coords(car), 0.0, 50.0);
+                    told = Some(now);
+                }
+                if inside && told.is_none_or(|t| now - t > Duration::from_secs(8)) {
+                    match to.filter(|_| !stopped) {
+                        Some(dest) => drive_to(g, car, dest, SPEEDS[step], 20.0),
+                        // Stopped: driven to where it is (it pulls up there).
+                        None => drive_to(g, car, coords(car), 0.0, 50.0),
+                    }
+                    told = Some(now);
+                }
+                self.errand = Some((g, Errand::Drive { car, to, step, stopped, told, rode: rode || inside, boarding }));
+            }
+        }
+    }
+
+    /// The car order is over: the guard back to following you (out of the car with you as usual: `ride`).
+    fn end_errand(&mut self, g: Guid, me: Guid, ride: Option<Guid>) {
+        self.errand = None;
+        self.driver_rejoined = false;
+        if exists(g) && !down(g) {
+            self.join(g, me);
+        }
+        if let Some(x) = self.list.iter_mut().find(|x| x.ped == g) {
+            (x.pace, x.tasked, x.enter_told, x.seat_since) = (0, None, None, None);
+            x.ride = ride.or(vehicle(g));
+        }
+        if vehicle(me).is_none() && vehicle(g).is_some() {
+            let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, g, 0i32, 0i32);
+        }
+    }
+}
+
+/// Words for the notice, from the guards' tick (mods.rs shows them).
+static LATER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn say_later(words: &str) {
+    tracing::info!(words, "persistent bodyguards: car order says");
+    *LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(words.to_owned());
+}
+
+/// What a car order has to say, once.
+pub(super) fn said() -> Option<String> {
+    LATER.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// FOLLOW ME IN THIS CAR: `g` gets into `c` (the wheel first, then the other seats) and its driver follows you: 10 m
+/// behind your car when you drive, a few metres off when you walk.
+fn follow_in(g: &mut Guard, c: Guid, me: Guid, mine: Option<Guid>, now: Instant, _claimed: &mut Vec<i32>) -> bool {
+    let gap = flat(coords(c), coords(me));
+    g.pace = 0;
+    g.ride = None;
+    g.seat_since = None;
+    g.target = None;
+    if vehicle(g.ped) == Some(c) {
+        if driver_of(c) == Some(g.ped) && g.enter_told.is_none_or(|t| now - t > Duration::from_secs(1)) {
+            // You driving: 12 m behind your car, faster than you when behind (the convoy's fast style); far behind
+            // (150 m, out of the drive's reach): put 30 m behind you. On foot: it waits within 20 m of you.
+            if let Some(v) = mine
+                && gap > 150.0
+            {
+                let heading: f32 = native!(natives::GET_ENTITY_HEADING, v);
+                super::put(c, offset(v, 0.0, -30.0), heading);
+                tracing::info!(gap, "persistent bodyguards: follow car: far behind: put behind you");
+            }
+            let (to, pace, style, stop) = match mine {
+                Some(v) => (offset(v, 0.0, -12.0), (speed(v) + if gap > 30.0 { 15.0 } else { 4.0 }).clamp(15.0, 60.0), 786_468i32, 6.0f32),
+                None if gap > 20.0 => (coords(me), if gap > 60.0 { 18.0 } else { 9.0 }, CAREFUL, 12.0f32),
+                None => (coords(c), 0.0, CAREFUL, 50.0f32),
+            };
+            if g.aim_logged.is_none_or(|t| now - t > Duration::from_secs(5)) {
+                tracing::info!(you_driving = mine.is_some(), gap, speed = speed(c), pace, "persistent bodyguards: follow car: driving after you");
+                g.aim_logged = Some(now);
+            }
+            let () = native!(natives::TASK_VEHICLE_DRIVE_TO_COORD, g.ped, c, to, pace, 1i32, 0u32, style, stop, -1.0f32);
+            g.enter_told = Some(now);
+        }
+        return true;
+    }
+    if vehicle(g.ped).is_some() {
+        // In some other car (yours, before): out first.
+        if g.enter_told.is_none_or(|t| now - t > Duration::from_secs(4)) {
+            let () = native!(natives::TASK_LEAVE_ANY_VEHICLE, g.ped, 0i32, 0i32);
+            g.enter_told = Some(now);
+        }
+        return true;
+    }
+    let far = coords(g.ped).far(coords(c));
+    // Only an empty car is got into from far (one with a driver popped the driver out).
+    if far > 60.0 && driver_of(c).is_none() {
+        let () = native!(natives::SET_PED_INTO_VEHICLE, g.ped, c, DRIVER_SEAT);
+        tracing::info!(far, "persistent bodyguards: follow car: driver put in (far)");
+    } else if g.enter_told.is_none_or(|t| now - t > Duration::from_secs(6)) {
+        let () = native!(natives::TASK_ENTER_VEHICLE, g.ped, c, 20000i32, DRIVER_SEAT, 2.0f32, WALK_IN);
+        g.enter_told = Some(now);
+        tracing::info!(far, "persistent bodyguards: follow car: driver walking to it");
+    }
+    true
 }
 
 /// Seats `g` in a free seat of `car` (passengers first); whether it went in.

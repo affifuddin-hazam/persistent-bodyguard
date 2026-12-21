@@ -271,6 +271,7 @@ pub(super) fn clear_all() {
 }
 
 /// Whether any label has our words now.
+#[allow(dead_code)]
 pub(super) fn any_set() -> bool {
     SET.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| !s.is_empty())
 }

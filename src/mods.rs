@@ -11,6 +11,7 @@ use crate::menu;
 
 mod animals;
 mod labels;
+mod listmenu;
 mod prompts;
 mod speech;
 pub(crate) mod natives;
@@ -104,7 +105,28 @@ pub fn renamed() -> (bool, bool) {
 }
 
 /// Natives the mod starts without (the interaction probe's).
-const OPTIONAL: [&str; 29] = [
+const OPTIONAL: [&str; 50] = [
+    "IS_PED_ON_ANY_BIKE",
+    "SET_VEHICLE_DOORS_LOCKED",
+    "IS_ENTITY_A_VEHICLE",
+    "IS_WAYPOINT_ACTIVE",
+    "GET_WAYPOINT_COORDS",
+    "SET_VEHICLE_DOOR_OPEN",
+    "TASK_CLEAR_LIST_MENU_ITEMS",
+    "CREATE_LOCALIZED_TEXT",
+    "INSERT_LIST_MENU_ITEM",
+    "SET_ENTITY_LIST_MENU_HIGHLIGHT",
+    "OPEN_LIST_MENU_AT_COORDS",
+    "UPDATE_LIST_MENU_ITEM_STATE",
+    "CLOSE_LIST_MENU",
+    "IS_CONTROL_PRESSED",
+    "UI_PROMPT_REGISTER_BEGIN",
+    "UI_PROMPT_SET_TYPE",
+    "UI_PROMPT_SET_CONTROL_ACTION",
+    "UI_PROMPT_SET_STANDARD_MODE",
+    "UI_PROMPT_END_REGISTRATION",
+    "UI_PROMPT_IS_JUST_PRESSED",
+    "UI_PROMPT_DELETE",
     "GET_ENTITY_POPULATION_TYPE",
     "GET_LINKED_INTERACTION_HASH_OF_ENTITY",
     "GET_PLAYER_GROUP_OPTION_FROM_INDEX",
@@ -223,6 +245,103 @@ pub fn on_unload() {
     labels::clear_all();
     if let Some(id) = MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let () = native!(natives::UNREGISTER_INTERACTION_GROUP, id);
+    }
+    for id in GUARD_LINE_IDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        let () = native!(natives::UNREGISTER_INTERACTION_GROUP, id);
+    }
+    for h in PRESS_IDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        prompts::hide(h);
+    }
+}
+
+const MODE_PLAIN: u8 = 0;
+const MODE_AWAY: u8 = 1;
+const MODE_GET_OUT: u8 = 2;
+
+/// The guard's LOADOUT / POST lines' group while there is one (taken back on a reload).
+static GUARD_LINE_IDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// The game "Press" prompts up now (taken back on a reload).
+static PRESS_IDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// A page of a guard's LOADOUT list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Top,
+    Classes,
+    /// A weapon class (index in people::WEAPON_CLASSES), and the page of it.
+    Weapons(usize, usize),
+    /// ORDERS on a car you aim at (the list's Guid is the car).
+    Car,
+    /// DRIVER: the guard driving you.
+    Driver,
+}
+
+/// What a row of the LOADOUT list does.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Pick(people::Loadout, &'static str),
+    Go(Page),
+    Car(people::CarOrder),
+    Driver(people::DriverOrder),
+}
+
+/// Weapons on one page of a class (the last row is MORE when there are more).
+/// Ticks between closing a page and opening the next.
+const PAGE_GAP: u32 = 8;
+
+/// Weapons a page: with PREVIOUS PAGE first and NEXT PAGE last, the label pool's 11 (all found in game, 2026-12-21).
+const WEAPONS_A_PAGE: usize = listmenu::MOST_ROWS - 2;
+
+/// The rows of `page` for a guard carrying (`set`, `own`), and the row to highlight.
+fn loadout_rows(page: Page, set: usize, own: Option<u32>) -> (Vec<(String, Act)>, usize) {
+    let classes: Vec<&menu::catalog::Class<u32>> = people::WEAPON_CLASSES
+        .iter()
+        .filter_map(|name| menu::catalog::WEAPONS.iter().find(|c| c.name == *name))
+        .collect();
+    match page {
+        Page::Top => {
+            let mut rows = vec![("DEFAULT".to_owned(), Act::Pick(people::Loadout::Default, "Default"))];
+            for (i, name) in people::WEAPON_SET_NAMES.iter().enumerate() {
+                rows.push((format!("{} SET", name.to_uppercase()), Act::Pick(people::Loadout::Set(i), name)));
+            }
+            rows.push(("CHOOSE A WEAPON".to_owned(), Act::Go(Page::Classes)));
+            // Always from the top (v3: it started on the guard's choice, CHOOSE A WEAPON at the bottom).
+            let _ = (set, own);
+            (rows, 0)
+        }
+        Page::Classes => {
+            let rows: Vec<(String, Act)> =
+                classes.iter().enumerate().map(|(i, c)| (c.name.to_uppercase(), Act::Go(Page::Weapons(i, 0)))).collect();
+            let at = own.and_then(|w| classes.iter().position(|c| c.keys.contains(&w))).unwrap_or(0);
+            (rows.into_iter().take(listmenu::MOST_ROWS).collect(), at)
+        }
+        Page::Car | Page::Driver => (Vec::new(), 0),
+        Page::Weapons(class, page) => {
+            let Some(c) = classes.get(class) else { return (Vec::new(), 0) };
+            let all: Vec<(&'static str, u32)> = c.names.iter().copied().zip(c.keys.iter().copied()).collect();
+            let pages = all.len().div_ceil(WEAPONS_A_PAGE).max(1);
+            let start = page * WEAPONS_A_PAGE;
+            // Page moves are rows of their own, named with the page (v2: a MORE row out of sight, and B to go back,
+            // were not found).
+            let mut rows: Vec<(String, Act)> = Vec::new();
+            if page > 0 {
+                rows.push((format!("PREVIOUS PAGE ({page} OF {pages})"), Act::Go(Page::Weapons(class, page - 1))));
+            }
+            let first = rows.len();
+            rows.extend(
+                all.iter()
+                    .skip(start)
+                    .take(WEAPONS_A_PAGE)
+                    .map(|(n, k)| (n.to_uppercase(), Act::Pick(people::Loadout::Weapon(*k), n))),
+            );
+            let at = own
+                .and_then(|w| rows.iter().position(|(_, a)| matches!(a, Act::Pick(people::Loadout::Weapon(k), _) if *k == w)))
+                .unwrap_or(first);
+            if page + 1 < pages {
+                rows.push((format!("NEXT PAGE ({} OF {pages})", page + 2), Act::Go(Page::Weapons(class, page + 1))));
+            }
+            (rows, at)
+        }
     }
 }
 
@@ -407,6 +526,34 @@ struct Mods {
     /// Our lines added to game scripts' groups: group -> (MARK option, TAKEDOWN option).
     their_lines: std::collections::HashMap<i32, (i32, i32)>,
     mark_line_first_was: bool,
+    /// Which of their lines were done last tick: group -> (MARK, TAKEDOWN).
+    their_done: std::collections::HashMap<i32, (bool, bool)>,
+    their_tick: u32,
+    /// The game "Press" prompts for someone whose aim menu takes no line of ours: (them, MARK, TAKEDOWN, marked).
+    press_on: Option<(Guid, i32, i32, bool)>,
+    /// LOADOUT (F) and POST (C) as aim-menu lines on each guard (2026-12-21): (guard, group, LOADOUT, POST, away). Kept
+    /// while you look away (v2: made again each time the game's aim target came back, they flickered).
+    guard_lines: Vec<(Guid, i32, i32, i32, u8)>,
+    /// The guard aimed at last frame, and whether its LOADOUT line read done then.
+    guard_line_on: Option<Guid>,
+    guard_line_c: bool,
+    guard_line_done: bool,
+    /// The game's list menu, and the guard and page of the LOADOUT list in it.
+    list: listmenu::ListMenu,
+    loadout: Option<(Guid, Page, Vec<Act>)>,
+    /// The ORDERS prompt on a car you aim at, and the DRIVER prompt while a guard drives you: (car or 0, handle).
+    car_prompt: Option<(Guid, i32)>,
+    /// When a car was last aimed at (the ORDERS prompt is kept 1 s past it: v2, it was made again each time the
+    /// lock-on jumped between a car and its driver, too quick to press).
+    car_seen: Option<Instant>,
+    /// F down last frame (passenger_entry).
+    enter_key: bool,
+    /// The car of the person the game's aim menu is on, if they sit in one.
+    aim_person_car: Option<Guid>,
+    driver_prompt: Option<i32>,
+    /// The next page to open, and in how many ticks (v2, 2026-12-21: a page opened on the tick the last one closed
+    /// showed the last list's rows, the weapons, instead of its own).
+    next_page: Option<(Guid, Page, u32)>,
     guards: people::Guards,
 }
 
@@ -417,7 +564,8 @@ impl Mods {
     /// MARK as a line of the game's own aim menu (2026-12-17 test v2): as the game's script gives a bartender TIP
     /// (spy log): an interaction group on the person (definition 0x40D33625), its two options (0x63364687, then
     /// 0xC4308FF9, the one given words), included. Taken back when you aim elsewhere. True on the frame it was pressed.
-    fn mark_line(&mut self, on: Option<Guid>, marked: bool) -> (bool, bool) {
+    /// `first`: the F line's words (MARK, UNMARK, or ORDERS for someone in a car: 2026-12-21).
+    fn mark_line(&mut self, on: Option<Guid>, first: &'static str) -> (bool, bool) {
         if !natives::has(natives::REGISTER_INTERACTION_GROUP) || !natives::has(natives::ADD_INTERACTION_OPTION) {
             return (false, false);
         }
@@ -435,7 +583,8 @@ impl Mods {
         // Someone a game script gave its own lines (a bartender's ORDER / TIP, 2026-12-17): a group of ours replaced
         // theirs, and our two line types are theirs. Left alone: the overlay sits above their lines.
         // Also anyone a script made (a mission entity): a bartender whose lines were made before a reload, unseen.
-        let on = on.filter(|p| speech::script_group(*p).is_none() && !script_made(*p));
+        // v2 (2026-12-21): someone a script made with no lines seen gets our group too (the "Press" prompts showed MARK only).
+        let on = on.filter(|p| speech::script_group(*p).is_none());
         if self.mark_line.is_some_and(|(who, _, _)| Some(who) != on) {
             if let Some((_, group, _)) = self.mark_line
                 && group != 0
@@ -447,7 +596,7 @@ impl Mods {
             *MARK_LINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         let Some(hit) = on else { return (false, false) };
-        let words = if marked { "UNMARK" } else { "MARK" };
+        let words = first;
         match self.mark_line {
             None => {
                 self.mark_line_theirs = false;
@@ -487,7 +636,7 @@ impl Mods {
                 // Words given again every 15 frames (2026-12-17: a fresh person showed the option's own TIP, the
                 // words set once before the game drew the line lost).
                 self.mark_line_tick = self.mark_line_tick.wrapping_add(1);
-                if self.mark_line_words != words || self.mark_line_tick % 15 == 0 {
+                if self.mark_line_words != words || self.mark_line_tick % 2 == 0 {
                     if self.mark_line_first != 0 {
                         prompts::set_text(self.mark_line_first, words);
                     }
@@ -538,6 +687,383 @@ impl Mods {
         }
     }
 
+    /// LOADOUT (F) and, for a posted guard you sent off, POST (C) as lines of the game's aim menu on the guard `on` you
+    /// aim at (2026-12-21), the way MARK / TAKEDOWN are on others: a group of ours on the guard, the two line types the
+    /// bartender's script uses. (LOADOUT pressed, POST pressed) on the frame it is.
+    /// `on`: the guard and its lines: MODE_PLAIN (LOADOUT), MODE_AWAY (LOADOUT, POST) or MODE_GET_OUT (GET OUT: the
+    /// follow car's driver, 2026-12-21).
+    fn guard_line(&mut self, on: Option<(Guid, u8)>) -> (bool, bool) {
+        if !natives::has(natives::REGISTER_INTERACTION_GROUP)
+            || !natives::has(natives::ADD_INTERACTION_OPTION)
+            || !natives::has(natives::IS_INTERACTION_GROUP_VALID)
+        {
+            return (false, false);
+        }
+        // Lines of guards that are gone (dismissed, dead) are taken back.
+        let guards = &self.guards;
+        self.guard_lines.retain(|(g, group, _, _, mode)| {
+            // A guard sitting in a car keeps only GET OUT (its LOADOUT from on foot showed in the car).
+            let in_car: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, *g, false);
+            let keep = guards.state(*g).is_some() && (in_car.some().is_none() || *mode == MODE_GET_OUT);
+            if !keep && *group != 0 {
+                let () = native!(natives::UNREGISTER_INTERACTION_GROUP, *group);
+            }
+            keep
+        });
+        if on.map(|(g, _)| g) != self.guard_line_on {
+            self.guard_line_on = on.map(|(g, _)| g);
+            self.guard_line_done = false;
+        }
+        let Some((hit, mode)) = on else {
+            self.note_guard_lines();
+            return (false, false);
+        };
+        // Its group again if the game dropped it, or POST came or went.
+        if let Some(i) = self.guard_lines.iter().position(|(g, ..)| *g == hit) {
+            let (_, group, _, _, was_away) = self.guard_lines[i];
+            let valid: bool = native!(natives::IS_INTERACTION_GROUP_VALID, group);
+            if !valid || was_away != mode {
+                if valid {
+                    let () = native!(natives::UNREGISTER_INTERACTION_GROUP, group);
+                }
+                tracing::info!(valid, mode, "persistent bodyguards: guard line: made again");
+                self.guard_lines.remove(i);
+            }
+        }
+        if !self.guard_lines.iter().any(|(g, ..)| *g == hit) {
+            let zero = Vec3::default();
+            let group: i32 =
+                native!(natives::REGISTER_INTERACTION_GROUP, GROUP_DEFINITION, zero, hit, zero, true, false, 0i32, false, false);
+            let (mut loadout, mut post) = (0, 0);
+            if group != 0 {
+                loadout = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_FIRST);
+                if mode == MODE_AWAY {
+                    post = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_WORDS);
+                }
+                let () = native!(natives::INCLUDE_INTERACTION_GROUP, group);
+            }
+            tracing::info!(group, loadout, post, mode, "persistent bodyguards: guard line: group made on the guard");
+            self.guard_lines.push((hit, group, loadout, post, mode));
+            self.guard_line_done = false;
+        }
+        self.note_guard_lines();
+        let Some(&(_, group, loadout, post, _)) = self.guard_lines.iter().find(|(g, ..)| *g == hit) else { return (false, false) };
+        if group == 0 {
+            return (false, false);
+        }
+        // Our words every frame while it shows (a line drawn before them showed the game's own for a moment).
+        if loadout != 0 {
+            prompts::set_text(
+                loadout,
+                if mode == MODE_GET_OUT {
+                    if people::on_bike(hit) { "GET OFF" } else { "GET OUT" }
+                } else {
+                    "LOADOUT"
+                },
+            );
+        }
+        if post != 0 {
+            prompts::set_text(post, "POST");
+        }
+        let done: bool = loadout != 0 && native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, loadout);
+        let loadout_pressed = done && !self.guard_line_done;
+        self.guard_line_done = done;
+        // The C line never reads as completed (2026-12-17): its key read from Windows while the line is up.
+        // SAFETY: a plain key-state query.
+        let c_down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x43) } as u16 & 0x8000 != 0;
+        let post_pressed = post != 0 && c_down && !self.guard_line_c;
+        self.guard_line_c = c_down;
+        if loadout_pressed {
+            tracing::info!(mode, "persistent bodyguards: guard line: F line pressed");
+            // Made again next frame, ready for another press.
+            let () = native!(natives::UNREGISTER_INTERACTION_GROUP, group);
+            self.guard_lines.retain(|(g, ..)| *g != hit);
+            self.note_guard_lines();
+        }
+        (loadout_pressed, post_pressed)
+    }
+
+    /// The guards' line groups, for a reload to take back.
+    fn note_guard_lines(&self) {
+        *GUARD_LINE_IDS.lock().unwrap_or_else(|e| e.into_inner()) =
+            self.guard_lines.iter().map(|(_, g, ..)| *g).filter(|g| *g != 0).collect();
+    }
+
+    /// MARK and TAKEDOWN added into the group a game script already gave `hit` (a bartender's ORDER / TIP, 2026-12-21):
+    /// a group of ours would replace theirs. (MARK pressed, TAKEDOWN pressed, our lines are in).
+    fn their_line(&mut self, group: i32, marked: bool) -> (bool, bool, bool) {
+        if !natives::has(natives::ADD_INTERACTION_OPTION) || !natives::has(natives::IS_INTERACTION_GROUP_VALID) {
+            return (false, false, false);
+        }
+        let valid: bool = native!(natives::IS_INTERACTION_GROUP_VALID, group);
+        if !valid {
+            if self.their_lines.remove(&group).is_some() {
+                tracing::info!(group, "persistent bodyguards: their line: group gone");
+            }
+            self.their_done.remove(&group);
+            return (false, false, false);
+        }
+        let words = if marked { "UNMARK" } else { "MARK" };
+        let (mark, takedown) = *self.their_lines.entry(group).or_insert_with(|| {
+            let mark: i32 = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_FIRST);
+            let takedown: i32 = native!(natives::ADD_INTERACTION_OPTION, group, OPTION_WORDS);
+            let texted = (mark != 0 && prompts::set_text(mark, words), takedown != 0 && prompts::set_text(takedown, "TAKEDOWN"));
+            tracing::info!(group, mark, takedown, ?texted, "persistent bodyguards: their line: added to a script's group");
+            (mark, takedown)
+        });
+        self.their_tick = self.their_tick.wrapping_add(1);
+        if mark != 0 {
+            prompts::set_text(mark, words);
+        }
+        if takedown != 0 {
+            prompts::set_text(takedown, "TAKEDOWN");
+        }
+        let done_mark: bool = mark != 0 && native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, mark);
+        let done_takedown: bool = takedown != 0 && native!(natives::GET_HAS_INTERACTION_BEEN_COMPLETED, takedown);
+        let was = self.their_done.insert(group, (done_mark, done_takedown)).unwrap_or((false, false));
+        if (done_mark, done_takedown) != was {
+            tracing::info!(group, done_mark, done_takedown, "persistent bodyguards: their line: state");
+        }
+        (done_mark && !was.0, done_takedown && !was.1, mark != 0 || takedown != 0)
+    }
+
+    /// MARK and TAKEDOWN as the game's own "Press" prompts, for someone a script made whose lines we can't see (a mission
+    /// character; 2026-12-21): MARK on context Y, TAKEDOWN on context X. (MARK pressed, TAKEDOWN pressed, shown).
+    fn press_line(&mut self, on: Option<Guid>, marked: bool) -> (bool, bool, bool) {
+        if let Some((who, m, t, was_marked)) = self.press_on
+            && (Some(who) != on || was_marked != marked)
+        {
+            for h in [m, t] {
+                if h != 0 {
+                    prompts::hide(h);
+                }
+            }
+            PRESS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.press_on = None;
+        }
+        let Some(hit) = on else { return (false, false, false) };
+        let Some((_, m, t, _)) = self.press_on else {
+            let m = prompts::show(if marked { "UNMARK" } else { "MARK" }, prompts::CONTEXT_Y).unwrap_or(0);
+            let t = prompts::show("TAKEDOWN", prompts::CONTEXT_X).unwrap_or(0);
+            *PRESS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = [m, t].into_iter().filter(|h| *h != 0).collect();
+            self.press_on = Some((hit, m, t, marked));
+            return (false, false, m != 0 || t != 0);
+        };
+        let mark = m != 0 && prompts::pressed(m);
+        let takedown = t != 0 && prompts::pressed(t);
+        if mark || takedown {
+            tracing::info!(mark, takedown, "persistent bodyguards: press prompt pressed");
+            // A press leaves the prompt spent: made again next frame.
+            for h in [m, t] {
+                if h != 0 {
+                    prompts::hide(h);
+                }
+            }
+            PRESS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.press_on = None;
+        }
+        (mark, takedown, m != 0 || t != 0)
+    }
+
+    /// ORDERS (2026-12-21): aiming at a car with guards along, the game's "Press" prompt; pressed, the car's list.
+    /// DRIVER: while a guard drives you, the same kind of prompt; pressed, its list.
+    fn car_prompts(&mut self, ped: Guid, right_mouse: bool) {
+        let listing = self.list.is_open() || self.next_page.is_some();
+        // The car you aim at (not yours).
+        let aimed = (!listing && self.guards.any() && natives::has(natives::IS_ENTITY_A_VEHICLE) && (right_mouse || menu::pad_aim()))
+            .then(|| {
+                // What the crosshair's line hits first, when that is a car (a guard beside it took the lock-on).
+                aim_hit(ped)
+                    .map(|(_, e)| e)
+                    .filter(|e| {
+                        let is_car: bool = e.some().is_some() && native!(natives::IS_ENTITY_A_VEHICLE, *e);
+                        is_car
+                    })
+                    .or_else(|| aimed_entity(ped))
+            })
+            .flatten()
+            // v2: the lock-on takes the driver of a car with someone in it: their car then.
+            .map(|e| {
+                let is_ped: bool = native!(natives::IS_ENTITY_A_PED, e);
+                if is_ped {
+                    let theirs: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, e, false);
+                    theirs.some().unwrap_or(e)
+                } else {
+                    e
+                }
+            })
+            .filter(|e| {
+                let is_car: bool = native!(natives::IS_ENTITY_A_VEHICLE, *e);
+                is_car
+            })
+            .filter(|e| {
+                let mine: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, ped, false);
+                mine != *e
+            })
+            // Someone the aim menu is on sits in it: their lines have ORDERS (or GET OUT).
+            .filter(|e| self.aim_person_car != Some(*e));
+        let now = Instant::now();
+        if aimed.is_some() {
+            self.car_seen = Some(now);
+        }
+        let lost = self.car_seen.is_none_or(|t| now - t > std::time::Duration::from_millis(1000));
+        if let Some((_, h)) = self.car_prompt
+            && (lost || listing)
+        {
+            prompts::hide(h);
+            self.car_prompt = None;
+        }
+        // Another car aimed at: the same prompt, on it.
+        if let (Some(car), Some((old, h))) = (aimed, self.car_prompt)
+            && car != old
+        {
+            self.car_prompt = Some((car, h));
+        }
+        if let Some(car) = aimed.or(self.car_prompt.map(|(c, _)| c)) {
+            match self.car_prompt {
+                None if aimed.is_some() => {
+                    if let Some(h) = prompts::show("ORDERS", prompts::CONTEXT_Y) {
+                        self.car_prompt = Some((car, h));
+                        tracing::info!("persistent bodyguards: ORDERS shown on a car");
+                    }
+                }
+                Some((_, h)) if prompts::pressed(h) => {
+                    prompts::hide(h);
+                    self.car_prompt = None;
+                    self.next_page = Some((car, Page::Car, 0));
+                }
+                _ => {}
+            }
+        }
+        // DRIVER while a guard drives you.
+        let driven = !listing && self.guards.driving_you(ped);
+        match (self.driver_prompt, driven) {
+            (Some(h), false) => {
+                prompts::hide(h);
+                self.driver_prompt = None;
+            }
+            (None, true) => self.driver_prompt = prompts::show("DRIVER", prompts::CONTEXT_Y),
+            (Some(h), true) if prompts::pressed(h) => {
+                prompts::hide(h);
+                self.driver_prompt = None;
+                self.next_page = Some((ped, Page::Driver, 0));
+            }
+            _ => {}
+        }
+        let ids: Vec<i32> = self.car_prompt.map(|(_, h)| h).into_iter().chain(self.driver_prompt).collect();
+        let mut kept = PRESS_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|h| !ids.contains(h));
+        kept.extend(ids);
+    }
+
+    /// DRIVE ME (2026-12-21): with a guard at the wheel waiting for you, F near that car walks you to a passenger
+    /// door. The game's own entry (also F) went for the nearest door: the driver's, and it pulled the guard out.
+    fn passenger_entry(&mut self, ped: Guid) {
+        let Some(car) = self.guards.waiting_for_you(ped) else {
+            self.enter_key = false;
+            return;
+        };
+        let enter = people::joaat("INPUT_ENTER");
+        let game_press: bool = native!(natives::IS_CONTROL_JUST_PRESSED, 0i32, enter);
+        let f = key_down(0x46);
+        let pressed = game_press || (f && !self.enter_key);
+        self.enter_key = f;
+        // The game's own entry off near that car, every frame.
+        let () = native!(natives::DISABLE_CONTROL_ACTION, 0i32, enter, false);
+        if pressed {
+            // The driver back in your group first: a stranger at the wheel fought you getting in (2026-12-21).
+            self.guards.rejoin_driver(ped);
+            let seat = people::passenger_seat(car);
+            let () = native!(natives::TASK_ENTER_VEHICLE, ped, car, 10000i32, seat, 1.0f32, 0i32);
+            tracing::info!(seat, game_press, "persistent bodyguards: car order: you to a passenger door");
+        }
+    }
+
+    /// Opens `page` of guard `ped`'s LOADOUT list in the game's list menu (or the ORDERS of car `ped`, or DRIVER).
+    fn open_loadout(&mut self, ped: Guid, page: Page) {
+        let (rows, at) = match page {
+            // The follow car (2026-12-21): already your guard's, so GET OUT and the drive only.
+            Page::Car if self.guards.is_follow_car(ped) => (
+                vec![
+                    (
+                        if self.guards.follow_on_bike() { "GET OFF" } else { "GET OUT" }.to_owned(),
+                        Act::Car(people::CarOrder::Release),
+                    ),
+                    ("DRIVE ME TO THE WAYPOINT".to_owned(), Act::Car(people::CarOrder::DriveMe)),
+                ],
+                0,
+            ),
+            Page::Car => (
+                vec![
+                    ("STEAL IT".to_owned(), Act::Car(people::CarOrder::Steal)),
+                    ("DRIVE ME TO THE WAYPOINT".to_owned(), Act::Car(people::CarOrder::DriveMe)),
+                    ("FOLLOW ME IN THIS CAR".to_owned(), Act::Car(people::CarOrder::Follow)),
+                ],
+                0,
+            ),
+            Page::Driver => {
+                let stop = if self.guards.driver_stopped() {
+                    ("GO ON".to_owned(), Act::Driver(people::DriverOrder::Go))
+                } else {
+                    ("STOP".to_owned(), Act::Driver(people::DriverOrder::Stop))
+                };
+                (
+                    vec![
+                        ("FASTER".to_owned(), Act::Driver(people::DriverOrder::Faster)),
+                        ("SLOWER".to_owned(), Act::Driver(people::DriverOrder::Slower)),
+                        stop,
+                        ("NEW WAYPOINT".to_owned(), Act::Driver(people::DriverOrder::NewWaypoint)),
+                    ],
+                    0,
+                )
+            }
+            _ => {
+                let Some((set, own)) = self.guards.loadout(ped) else { return };
+                loadout_rows(page, set, own)
+            }
+        };
+        let (words, acts): (Vec<String>, Vec<Act>) = rows.into_iter().unzip();
+        if self.list.open(&words, at) {
+            self.loadout = Some((ped, page, acts));
+        } else {
+            self.loadout = None;
+            say("The game's list menu is not available");
+        }
+    }
+
+    /// Every tick: the LOADOUT list's buttons; a pick given to the guard, a page opened, or back a page.
+    fn mind_loadout(&mut self) {
+        if let Some((ped, page, wait)) = self.next_page {
+            if wait > 0 {
+                self.next_page = Some((ped, page, wait - 1));
+            } else {
+                self.next_page = None;
+                self.open_loadout(ped, page);
+            }
+            return;
+        }
+        let Some(event) = self.list.update() else { return };
+        let Some((ped, page, acts)) = self.loadout.take() else { return };
+        match event {
+            listmenu::Event::Back => match page {
+                Page::Top | Page::Car | Page::Driver => {}
+                Page::Classes => self.next_page = Some((ped, Page::Top, PAGE_GAP)),
+                Page::Weapons(..) => self.next_page = Some((ped, Page::Classes, PAGE_GAP)),
+            },
+            listmenu::Event::Picked(row) => match acts.get(row) {
+                Some(Act::Go(next)) => self.next_page = Some((ped, *next, PAGE_GAP)),
+                Some(Act::Pick(pick, name)) => say(self.guards.set_loadout(ped, *pick, name)),
+                Some(Act::Car(order)) => {
+                    if let Some(me) = player() {
+                        say(self.guards.car_order(ped, *order, me));
+                    }
+                }
+                Some(Act::Driver(order)) => say(self.guards.driver_order(*order)),
+                None => {}
+            },
+        }
+    }
+
     /// Logs the model of each new person the game's aim menu is on (2026-12-17: which model Jason / Lucia have as a
     /// companion), with whether they count as a partner or on your side.
     fn log_new_target(&mut self, ped: Guid) {
@@ -553,8 +1079,13 @@ impl Mods {
         self.last_target = target;
         if let Some(t) = target {
             let model: u64 = native!(natives::GET_ENTITY_MODEL, t);
+            let pop: u32 = if natives::has(natives::GET_ENTITY_POPULATION_TYPE) { native!(natives::GET_ENTITY_POPULATION_TYPE, t) } else { 0 };
+            let mission: bool = native!(natives::IS_ENTITY_A_MISSION_ENTITY, t);
             tracing::info!(
                 model = format_args!("{model:#018x}"),
+                pop,
+                mission,
+                script_lines = speech::script_group(t).is_some(),
                 partner = people::is_partner(t),
                 my_side = on_my_side(t, ped),
                 "persistent bodyguards: aim target"
@@ -610,16 +1141,62 @@ impl Mods {
             None
         };
         self.shield(ped, target, right_mouse);
+        // The car of whoever the game's aim menu is on (its lines carry ORDERS / GET OUT; no prompt for that car).
+        self.aim_person_car = target.and_then(|t| {
+            let is_ped: bool = native!(natives::IS_ENTITY_A_PED, t);
+            if !is_ped {
+                return None;
+            }
+            let v: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, t, false);
+            v.some()
+        });
+        // The follow car's driver aimed at in its seat: GET OUT as its game line (the game's aim menu covered ORDERS).
+        let mut get_out_line = false;
+        if self.guards.any()
+            && !self.list.is_open()
+            && let Some(hit) = target
+            && self.guards.state(hit).is_some()
+        {
+            let in_car: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, hit, false);
+            if let Some(c) = in_car.some()
+                && self.guards.is_follow_car(c)
+            {
+                get_out_line = true;
+                let (pressed, _) = self.guard_line(Some((hit, MODE_GET_OUT)));
+                if pressed {
+                    say(self.guards.car_order(c, people::CarOrder::Release, ped));
+                }
+            }
+        }
         if self.guards.any()
             && let Some(hit) = target
             && let Some((staying, armed, away)) = self.guards.state(hit)
+            // A guard sitting in a car (the follow car's driver, 2026-12-21): no guard lines, so ORDERS on its car is
+            // the only one (GET OUT there).
+            && {
+                let in_car: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, hit, false);
+                in_car.some().is_none()
+            }
         {
             words = Some((staying, armed, away));
+            // LOADOUT and POST as the game's own lines (not while its list is open).
+            if !self.list.is_open() {
+                let (loadout, post) = self.guard_line(Some((hit, if away { MODE_AWAY } else { MODE_PLAIN })));
+                if loadout {
+                    self.open_loadout(hit, Page::Top);
+                }
+                if post && away {
+                    say(self.guards.order(hit, people::Order::Post));
+                }
+            }
             for (i, order) in [people::Order::Stay, people::Order::Follow, people::Order::Arm, people::Order::Post].into_iter().enumerate() {
                 if keys[i] && !self.guard_keys[i] && (order != people::Order::Post || away) {
                     say(self.guards.order(hit, order));
                 }
             }
+        }
+        if words.is_none() && !get_out_line {
+            self.guard_line(None);
         }
         // TAKEDOWN (2026-12-16): someone else you aim at, a bodyguard following you: they take them down.
         let takedown_down = key_down(usize::from(k.takedown));
@@ -629,6 +1206,7 @@ impl Mods {
         if words.is_none()
             && self.guards.any()
             && let Some(hit) = target
+            && self.guards.state(hit).is_none()
             && hit != ped
             && self.guards.can_take_down(ped)
             && native!(natives::IS_ENTITY_A_PED, hit)
@@ -654,6 +1232,7 @@ impl Mods {
         if words.is_none()
             && self.guards.any()
             && let Some(hit) = target
+            && self.guards.state(hit).is_none()
             && hit != ped
             && native!(natives::IS_ENTITY_A_PED, hit)
             && !people::down(hit)
@@ -662,8 +1241,31 @@ impl Mods {
             && !native!(natives::IS_PED_A_PLAYER, hit)
         {
             mark = Some(self.guards.is_marked(hit));
-            let (line_mark, line_takedown) = self.mark_line(Some(hit), mark == Some(true));
-            if (mark_down && !self.mark_key) || line_mark {
+            let marked = mark == Some(true);
+            let their_car: Option<Guid> = {
+                let v: Guid = native!(natives::GET_VEHICLE_PED_IS_IN, hit, false);
+                v.some()
+            };
+            // Our lines in the aim menu: in the group a game script gave them (a bartender), else the game's "Press"
+            // prompts for someone a script made with no lines seen (a mission character), else a group of ours.
+            let (line_mark, line_takedown) = if let Some((group, _)) = speech::script_group(hit) {
+                self.mark_line(None, "MARK");
+                self.press_line(None, false);
+                // v3: no "Press" prompts when their group won't take our lines (they showed MARK only, and were made
+                // again every frame while the group flickered).
+                let (m, t, _) = self.their_line(group, marked);
+                (m, t)
+            } else {
+                self.press_line(None, false);
+                // Someone in a car: ORDERS (its car's list) on F instead of MARK.
+                self.mark_line(Some(hit), if their_car.is_some() { "ORDERS" } else if marked { "UNMARK" } else { "MARK" })
+            };
+            if let Some(c) = their_car {
+                if line_mark && !self.list.is_open() {
+                    tracing::info!("persistent bodyguards: ORDERS line pressed on someone in a car");
+                    self.next_page = Some((c, Page::Car, 0));
+                }
+            } else if (mark_down && !self.mark_key) || line_mark {
                 say(self.guards.mark(hit, ped));
             }
             // The game's TAKEDOWN line: as U on them.
@@ -676,7 +1278,8 @@ impl Mods {
             }
         }
         if mark.is_none() {
-            self.mark_line(None, false);
+            self.mark_line(None, "MARK");
+            self.press_line(None, false);
         }
         // TAKEDOWN with nobody aimed at: the guards go after everyone marked.
         if !takedown && mark.is_none() && takedown_down && !self.takedown_key && self.guards.marked_count() > 0 {
@@ -687,7 +1290,9 @@ impl Mods {
         // The game's own MARK / TAKEDOWN lines up: ours not drawn over them.
         // Someone with a game script's own lines (a bartender, 2026-12-17): no overlay either (it lay over TIP); O
         // and U still work.
-        let game_line = self.mark_line.is_some_and(|(_, group, _)| group != 0);
+        // 2026-12-21: our lines are the game's for everyone now (their group, or its "Press" prompts): no overlay.
+        let in_theirs = target.and_then(speech::script_group).is_some_and(|(g, _)| self.their_lines.get(&g).is_some_and(|(m, t)| *m != 0 || *t != 0));
+        let game_line = self.mark_line.is_some_and(|(_, group, _)| group != 0) || self.press_on.is_some() || in_theirs;
         *TAKEDOWN.lock().unwrap_or_else(|e| e.into_inner()) = takedown && !game_line;
         *MARK.lock().unwrap_or_else(|e| e.into_inner()) = mark.filter(|_| !game_line);
         let extra = match target.filter(|_| takedown || mark.is_some()) {
@@ -705,7 +1310,9 @@ impl Mods {
         let renamed = self.rename(words);
         self.game_rows(target, words, renamed);
         *RENAMED.lock().unwrap_or_else(|e| e.into_inner()) = renamed;
-        *PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = words;
+        // POST is a game line when ours took (the overlay leaves it out).
+        let post_line = self.guard_lines.iter().any(|(g, group, _, post, _)| Some(*g) == target && *group != 0 && *post != 0);
+        *PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = words.map(|(s, a, away)| (s, a, away && !post_line));
     }
 
     /// The interaction probe (2026-12-16: the game greys GREET/TAUNT out on guards): once per new aim target, its
@@ -805,9 +1412,15 @@ impl Mods {
         let (Some(t), Some((staying, _, _))) = (guard, words) else { return };
         // Every frame: the guard's own tick sets it back.
         let () = native!(natives::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, t, false);
+        // F (LOADOUT) and C (POST) are lines of ours on the guard (2026-12-21): a lock-on control they fire is not an order.
+        let ours = key_down(0x46) || key_down(0x43);
         for (i, control) in LOCKON_OPTIONS.into_iter().enumerate() {
             let pressed: bool = native!(natives::IS_CONTROL_JUST_PRESSED, 0i32, control);
             if !pressed {
+                continue;
+            }
+            if ours {
+                tracing::info!(control = format_args!("{control:#010x}"), "persistent bodyguards: game row pressed with F or C held: no order");
                 continue;
             }
             let order = match i {
@@ -843,8 +1456,9 @@ impl Mods {
             })
             .clone();
         let Some((staying, armed, _)) = words else {
-            if labels::any_set() {
-                labels::clear_all();
+            // Only the rows' labels: the list menu's (lent while it is open) stay.
+            for l in first_row.iter().chain(&second_row) {
+                labels::clear(*l);
             }
             return (false, false);
         };
@@ -867,6 +1481,14 @@ impl Mods {
         self.guards.tick(ped, now);
         self.speech.tick(ped);
         self.guard_aim(ped);
+        // SAFETY: a plain key-state query.
+        let right_mouse = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x02) } as u16 & 0x8000 != 0;
+        self.car_prompts(ped, right_mouse);
+        self.passenger_entry(ped);
+        self.mind_loadout();
+        if let Some(words) = people::said() {
+            say(words);
+        }
         // The menu: its key opens and closes it; up and down pick a row, left and right the guard to hire, choose does
         // the row, back closes it.
         let k = crate::keys::get();

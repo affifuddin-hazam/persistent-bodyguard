@@ -60,9 +60,11 @@ SOFTWARE.
 
 ===============================================================================
 
-Persistent Bodyguard adapts two hooks from VISE (https://github.com/letilav0/VISE): setting the game's text
-labels (src/mods/labels.rs) and giving a game interaction its own words (src/mods/prompts.rs), with their code
-patterns for game build 1.0.2.1. VISE's native tables also gave hashes and handler offsets. Its license follows.
+Persistent Bodyguard adapts code from VISE (https://github.com/letilav0/VISE): setting the game's text labels
+(src/mods/labels.rs), giving a game interaction its own words and showing the game's own "Press" prompts
+(src/mods/prompts.rs), and the game's own list menu (src/mods/listmenu.rs, from list_menu_helpers.luau), with their
+code patterns and addresses for game build 1.0.2.1. VISE's native tables also gave hashes and handler offsets. Its
+license follows.
 
 ---
 
